@@ -1,5 +1,13 @@
 # Custom world map frame + built-in location sidebar — feasibility (2026-11-23)
 
+> **Status (1.13.0, 2026-11-29):** the shipped implementation goes further than
+> Option B. The column is now docked inside `WorldMapFrame`'s reserved right-hand
+> strip, the same way Blizzard attaches the quest log, so the map viewport makes
+> room instead of being overlaid. The 112 px overlay inset described near the end
+> of this page no longer applies; see `WORLD_MAP_BROWSER.md` section 5.1. The
+> collapse-to-rail and expand ideas below are historical: the shipped column has
+> no rail mode.
+
 Question: can we ship our own world map frame with the location browser built into
 the side, the way Blizzard's quest sidebar is part of the map?
 

@@ -80,8 +80,8 @@ function Location:MapCursorPosition(cursorX, cursorY, left, top, width, height)
     return x, y
 end
 
--- compact drops the "You" prefix for the collapsed rail; showCoords is false
--- when the user turns panel coordinates off.
+-- compact drops the "You" prefix because the map strip carries its own tag;
+-- showCoords is false when the user turns panel coordinates off.
 function Location:Format(info, compact, showCoords)
     local prefix = compact and "" or "You  ·  "
     if type(info) ~= "table" then

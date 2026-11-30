@@ -118,14 +118,15 @@ local function newFrame(kind)
         if type(a) == "number" then
             points[point] = { relativePoint = point, x = a, y = b }
         else
-            points[point] = { relativePoint = b, x = c, y = d }
+            points[point] = { relativeTo = a, relativePoint = b, x = c, y = d }
         end
     end
     obj.ClearAllPoints = function(self) rawset(self, "_points", {}) end
     obj.GetStringWidth = function() return 60 end
     obj.GetStringHeight = function() return 12 end
     obj.GetWidth = function() return 100 end
-    obj.GetHeight = function() return 20 end
+    obj.SetHeight = function(self, height) rawset(self, "_height", height) end
+    obj.GetHeight = function(self) return rawget(self, "_height") or 20 end
     obj.SetNormalTexture = function(self, value)
         self._normal = type(value) == "table" and value or newTexture()
     end
@@ -152,6 +153,7 @@ end
 
 function CreateFrame(kind, name, parent, template)
     local frame = newFrame(kind)
+    frame._parent = parent
     if TEMPLATES and (template == "SettingsCheckboxTemplate" or template == "UIPanelCloseButton") then
         frame._templateArt = true
     end
@@ -161,6 +163,40 @@ end
 function CreateFont() return newFont() end
 
 UIParent = newFrame("frame")
+UIParent.GetHeight = function() return 1000 end
+Enum = { UIMapType = { World = 1, Continent = 2, Zone = 3, City = 4 } }
+InCombatLockdown = function() return false end
+
+-- Secure hooks are how the addon appends to Blizzard's map methods. The stub
+-- wraps the table entry so a test can drive the original and the hook.
+function hooksecurefunc(target, key, hook)
+    local original = target[key]
+    target[key] = function(...)
+        local result = original(...)
+        hook(...)
+        return result
+    end
+    return true
+end
+
+-- The world map scroll container's methods are what MapDrag hooks. These
+-- stubs keep the press bookkeeping Blizzard's controller does.
+MapCanvasScrollControllerMixin = {}
+local function scrollDown(scroll, button)
+    local info = scroll.mouseButtonInfo[button]
+    if info then
+        info.down = true
+        info.lastX, info.lastY = scroll:GetCursorPosition()
+        info.startX, info.startY = info.lastX, info.lastY
+    end
+end
+local function scrollUp(scroll, button)
+    local info = scroll.mouseButtonInfo[button]
+    if info then info.down = false end
+end
+function MapCanvasScrollControllerMixin:OnMouseDown(button) scrollDown(self, button) end
+function MapCanvasScrollControllerMixin:OnUpdate() end
+function MapCanvasScrollControllerMixin:OnMouseUp(button) scrollUp(self, button) end
 STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
 ChatFontNormal = newFont()
 BackdropTemplateMixin = {}
@@ -170,7 +206,14 @@ C_Texture = { GetAtlasInfo = function(name)
     if ATLASES then return { width = 64, height = 8 } end
     return nil
 end }
-C_Timer = { After = function(_, fn) fn() end }
+tickers = {}
+C_Timer = {
+    After = function(_, fn) fn() end,
+    NewTicker = function(interval, fn)
+        table.insert(tickers, fn)
+        return {}
+    end,
+}
 SlashCmdList = {}
 
 -- TomTom stub: enough of the waypoint store for the addon's waypoint calls.
@@ -209,6 +252,22 @@ ns.StartScan = function() end
 local ok, err = pcall(function()
     ns:InitDB()
 
+    -- Saved-variable upgrades: a facet saved under a group it no longer
+    -- belongs to must not leave the list filtered to nothing, and a position
+    -- saved by the old floating column no longer has any meaning.
+    ns.db.browserGroup = "services"
+    ns.db.browserCategory = "flight"
+    ns.db.browserPosition = {
+        point = "TOPRIGHT", relativePoint = "TOPRIGHT", x = -14, y = -112, relative = "frame",
+    }
+    ns:InitDB()
+    check("saved category outside its group is cleared", ns.db.browserCategory == nil,
+        tostring(ns.db.browserCategory))
+    check("saved group is preserved", ns.db.browserGroup == "services")
+    check("free-floating column position is dropped", ns.db.browserPosition == nil)
+    ns.db.browserGroup = "all"
+    ns:InitDB()
+
     local frame = ns:CreateUI()
     check("settings created", frame ~= nil)
     check("settings hidden initially", frame:IsShown() == false)
@@ -216,7 +275,7 @@ local ok, err = pcall(function()
     check("toggle rows built", frame.toggleRows and frame.toggleRows.enabled ~= nil)
     check("slider built", frame.scaleSlider ~= nil)
     check("display rows built", frame.minimapButtonRow ~= nil and frame.browserRow ~= nil
-        and frame.coordsRow ~= nil and frame.nearMeRow ~= nil)
+        and frame.coordsRow ~= nil and frame.nearMeRow ~= nil and frame.stitchRow ~= nil)
     check("waypoint row built", frame.waypointRow ~= nil)
     check("waypoint row starts empty", frame.waypointRow.state._text == "NONE",
         frame.waypointRow.state._text)
@@ -283,6 +342,44 @@ local ok, err = pcall(function()
     -- Map sidebar: build it against a stub map frame, then render real rows.
     WorldMapFrame = newFrame("frame")
     WorldMapFrame.GetMapID = function() return 1415 end
+    WorldMapFrame._layoutHeight = 800
+    WorldMapFrame.GetHeight = function(self) return self._layoutHeight end
+    WorldMapFrame._maximized = true
+    WorldMapFrame._minimized = false
+    WorldMapFrame._width = 1000
+    WorldMapFrame.minimizedWidth = 702
+    WorldMapFrame.questLogWidth = 333
+    WorldMapFrame.GetWidth = function(self) return self._width end
+    WorldMapFrame.SetWidth = function(self, width) self._width = width end
+    WorldMapFrame.IsMaximized = function(self) return self._maximized end
+    WorldMapFrame.IsMinimized = function(self) return self._minimized end
+    WorldMapFrame.Maximize = function(self)
+        self._maximized = true
+        self._minimized = false
+    end
+    WorldMapFrame.TitleCanvasSpacerFrame = newFrame("frame")
+    WorldMapFrame.QuestLog = false
+    WorldMapFrame.UpdateSpacerFrameAnchoring = function() end
+    WorldMapFrame.SetDisplayState = function() end
+    WorldMapFrame.UpdateMaximizedSize = function() end
+    WorldMapFrame.GetEffectiveScale = function() return 1 end
+    WorldMapFrame.OnCanvasPanChanged = function() end
+    local dragCursorX, dragCursorY = 500, 500
+    local mapScroll = newFrame("scrollframe")
+    mapScroll.mouseButtonInfo = { RightButton = { down = false } }
+    mapScroll.targetScrollX, mapScroll.targetScrollY = 0.5, 0.5
+    mapScroll.currentScrollX, mapScroll.currentScrollY = 0.5, 0.5
+    mapScroll.scrollXExtentsMin, mapScroll.scrollXExtentsMax = 0, 1
+    mapScroll.scrollYExtentsMin, mapScroll.scrollYExtentsMax = 0, 1
+    mapScroll.GetCursorPosition = function() return dragCursorX, dragCursorY end
+    mapScroll.NormalizeHorizontalSize = function(_, size) return size / 1000 end
+    mapScroll.NormalizeVerticalSize = function(_, size) return size / 1000 end
+    mapScroll.GetCanvasScale = function() return 2 end
+    mapScroll.CanPan = function() return true end
+    mapScroll.SetNormalizedHorizontalScroll = function(self, value) self._scrollX = value end
+    mapScroll.SetNormalizedVerticalScroll = function(self, value) self._scrollY = value end
+    mapScroll.GetMap = function() return WorldMapFrame end
+    WorldMapFrame.ScrollContainer = mapScroll
     C_Map = {
         GetMapInfo = function() return { name = "Elwynn Forest" } end,
         GetBestMapForUnit = function() return 1415 end,
@@ -291,10 +388,17 @@ local ok, err = pcall(function()
     ns.Waypoints = { Set = function() return true end, ClearLast = function() return true end,
         HasWaypoint = function() return false end }
     loadModule("Browser.lua")("ForeverWayfinder", ns)
+    loadModule("MapDrag.lua")("ForeverWayfinder", ns)
 
     local browser = ns:CreateBrowserUI()
     check("sidebar built", browser ~= nil and browser.panel ~= nil)
     local sidebar = browser.panel
+    local sidebarPoints = rawget(sidebar, "_points")
+    check("column is parented to the map frame", sidebar._parent == WorldMapFrame)
+    check("column docks inside the map's right strip", sidebarPoints ~= nil
+        and sidebarPoints.TOPRIGHT ~= nil and sidebarPoints.TOPRIGHT.relativeTo == WorldMapFrame
+        and sidebarPoints.TOPRIGHT.x == -3 and sidebarPoints.TOPRIGHT.y == -25,
+        sidebarPoints and sidebarPoints.TOPRIGHT and tostring(sidebarPoints.TOPRIGHT.x))
     check("sidebar controls built", sidebar.scopeBar ~= nil and sidebar.filter ~= nil
         and sidebar.nearButton ~= nil and sidebar.page ~= nil)
     check("sidebar has a spine", sidebar.spine ~= nil and sidebar.spineLabel ~= nil)
@@ -307,8 +411,9 @@ local ok, err = pcall(function()
         and bandPoints.TOPRIGHT ~= nil and bandPoints.TOPLEFT ~= nil)
     check("spine bands span the rail", spinePoints ~= nil and spinePoints.TOPRIGHT ~= nil)
     local chips = browser.groupButtons
-    check("five group chips", chips.all ~= nil and chips.services ~= nil
-        and chips.trainers ~= nil and chips.professions ~= nil and chips.other ~= nil)
+    check("six group chips", chips.all ~= nil and chips.services ~= nil
+        and chips.travel ~= nil and chips.trainers ~= nil and chips.professions ~= nil
+        and chips.other ~= nil)
 
     local function ShownLines()
         local count = 0
@@ -332,6 +437,37 @@ local ok, err = pcall(function()
     }
 
     browser:Show()
+    local spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("maximized map keeps its width for the dock", WorldMapFrame._width == 1000,
+        WorldMapFrame._width)
+    check("map viewport ends before the column", spacerPoints ~= nil
+        and spacerPoints.BOTTOMRIGHT ~= nil
+        and spacerPoints.BOTTOMRIGHT.relativeTo == WorldMapFrame
+        and spacerPoints.BOTTOMRIGHT.x == -383 and spacerPoints.BOTTOMRIGHT.y == -67,
+        spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+    check("column matches the maximized map height", sidebar:GetHeight() == 772, sidebar:GetHeight())
+
+    -- Right-dragging the canvas pans it. The delta math mirrors Blizzard's
+    -- left-drag path, so 50 px left and 20 px down at canvas scale 2 move the
+    -- normalized scroll by .025 and .01.
+    local function Near(a, b) return type(a) == "number" and math.abs(a - b) < 1e-6 end
+    mapScroll.targetScrollX, mapScroll.targetScrollY = 0.5, 0.5
+    dragCursorX, dragCursorY = 500, 500
+    MapCanvasScrollControllerMixin.OnMouseDown(mapScroll, "RightButton")
+    dragCursorX, dragCursorY = 450, 520
+    MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
+    check("right drag pans the map", Near(mapScroll.targetScrollX, 0.525)
+        and Near(mapScroll.targetScrollY, 0.51), mapScroll.targetScrollX .. ", " .. mapScroll.targetScrollY)
+    MapCanvasScrollControllerMixin.OnMouseUp(mapScroll, "RightButton")
+    check("right drag releases without a click", mapScroll.mouseButtonInfo.RightButton.down == false)
+
+    local clickX = mapScroll.targetScrollX
+    dragCursorX, dragCursorY = 500, 500
+    MapCanvasScrollControllerMixin.OnMouseDown(mapScroll, "RightButton")
+    dragCursorX, dragCursorY = 498, 499
+    MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
+    MapCanvasScrollControllerMixin.OnMouseUp(mapScroll, "RightButton")
+    check("right click inside the slop does not pan", mapScroll.targetScrollX == clickX)
     browser:Render()
     check("map mode lists rows", ShownLines() == 8, ShownLines())
     check("map mode names the map", sidebar.scopeTitle._text == "ELWYNN FOREST", sidebar.scopeTitle._text)
@@ -339,7 +475,8 @@ local ok, err = pcall(function()
     -- The chip counts describe locations, not list rows: the smith is listed
     -- under two categories but stands in one place.
     check("all chip counts locations", chips.all.count == 3, chips.all.count)
-    check("group chip counts a location once", chips.services.count == 3, chips.services.count)
+    check("group chip counts a location once", chips.services.count == 2, chips.services.count)
+    check("travel chip counts the flight master", chips.travel.count == 1, chips.travel.count)
 
     -- The coordinates own a column of their own, so they never wrap into a
     -- second line behind a long role.
@@ -360,7 +497,8 @@ local ok, err = pcall(function()
     check("all-zones mode adds zone headings", ShownLines() == 15, ShownLines())
     check("all-zones title", sidebar.scopeTitle._text == "ALL ZONES", sidebar.scopeTitle._text)
     check("all-zones chip counts locations", chips.all.count == 4, chips.all.count)
-    check("all-zones group chip counts locations", chips.services.count == 4, chips.services.count)
+    check("all-zones group chip counts locations", chips.services.count == 3, chips.services.count)
+    check("all-zones travel chip counts the flight master", chips.travel.count == 1, chips.travel.count)
 
     chips.services:GetScript("OnClick")()
     check("chip click selects group", ns.db.browserGroup == "services")
@@ -402,6 +540,13 @@ local ok, err = pcall(function()
     check("services group hides trainer chips", browser.facetButtons.pet:IsShown() == false)
     check("facet tier becomes visible", sidebar.facetBar:IsShown() == true)
 
+    chips.travel:GetScript("OnClick")()
+    browser:Render()
+    check("travel group shows the flight facet", browser.facetButtons.flight:IsShown() == true)
+    check("travel group hides vendor facets", browser.facetButtons.vendor:IsShown() == false)
+    chips.services:GetScript("OnClick")()
+    browser:Render()
+
     browser.facetButtons.vendor:GetScript("OnClick")()
     check("facet chip sets the category filter", ns.db.browserCategory == "vendor",
         tostring(ns.db.browserCategory))
@@ -410,7 +555,7 @@ local ok, err = pcall(function()
     browser.facetButtons.vendor:GetScript("OnClick")()
     check("facet chip clears the category filter", ns.db.browserCategory == nil)
     browser:Render()
-    check("cleared facet restores the list", ShownLines() == 8, ShownLines())
+    check("cleared facet restores the list", ShownLines() == 6, ShownLines())
     chips.services:GetScript("OnClick")()
     check("chip click returns to all", ns.db.browserGroup == "all")
     browser:Render()
@@ -489,13 +634,8 @@ local ok, err = pcall(function()
     row:GetScript("OnLeave")(row)
     check("row hover handlers run", true)
 
-    browser:ToggleCollapsed()
-    check("collapsed hides controls", sidebar.scopeBar:IsShown() == false and sidebar.page:IsShown() == false)
-    check("collapsed keeps location strip", sidebar.locationLabel:IsShown() == true)
-    check("collapsed hides spine lettering", sidebar.spineLabel:IsShown() == false)
-    browser:ToggleCollapsed()
-    check("expanded restores controls", sidebar.page:IsShown() == true)
-    check("expanded shows spine lettering", sidebar.spineLabel:IsShown() == true)
+    check("no collapse rail control", sidebar.collapseButton == nil)
+    check("rail mode retired", ns.db.browserCollapsed == nil)
 
     sidebar.clearButton:GetScript("OnClick")()
     browser:Hide()
@@ -507,6 +647,147 @@ local ok, err = pcall(function()
     browser:Show()
     check("show does not turn the auto-show flag on", ns.db.browserEnabled == false)
     ns.db.browserEnabled = true
+
+    -- The column lives inside the map frame; it follows the map's open/close
+    -- and reserves its strip in every map layout.
+    local function FireMapHook(event)
+        local hooks = rawget(WorldMapFrame, "_hooks")[event]
+        for index = 1, #(hooks or {}) do hooks[index](WorldMapFrame) end
+    end
+
+    WorldMapFrame._shown = true
+    FireMapHook("OnShow")
+    check("map open shows the column", sidebar:IsShown() == true)
+    check("map open shows the icon", browser.icon ~= nil and browser.icon:IsShown() == true)
+    check("no map-state polling ticker", #tickers == 0, #tickers)
+
+    FireMapHook("OnHide")
+    check("map close hides the column", sidebar:IsShown() == false)
+    check("map close keeps the auto-show flag", ns.db.browserEnabled == true)
+
+    FireMapHook("OnShow")
+    check("map reopen restores the column", sidebar:IsShown() == true)
+
+    ns.db.browserEnabled = false
+    browser:Hide()
+    FireMapHook("OnShow")
+    check("disabled column stays hidden on map open", sidebar:IsShown() == false)
+    ns.db.browserEnabled = true
+    FireMapHook("OnShow")
+    check("enabled column returns with the map", sidebar:IsShown() == true)
+
+    -- Minimized layouts grow by the reserved strip, like SetQuestLogPanelShown
+    -- does for the quest log, so the map keeps its 702 px viewport.
+    WorldMapFrame._maximized = false
+    WorldMapFrame._minimized = true
+    WorldMapFrame._width = 702
+    WorldMapFrame._layoutHeight = 534
+    browser:Show()
+    check("minimized map grows by the column strip", WorldMapFrame._width == 1082,
+        WorldMapFrame._width)
+    check("column matches the minimized map height", sidebar:GetHeight() == 506, sidebar:GetHeight())
+    spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("minimized spacer reserves the column", spacerPoints ~= nil
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
+        spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+
+    -- A minimized map with the quest log has no room for the column: it is
+    -- closed and Blizzard's own 702 + 333 layout is left untouched.
+    WorldMapFrame.QuestLog = newFrame("frame")
+    WorldMapFrame.QuestLog._shown = true
+    browser:ReapplyDock()
+    check("minimized map with quest log hides the column", sidebar:IsShown() == false)
+    check("minimized map with quest log keeps Blizzard's width", WorldMapFrame._width == 1035,
+        WorldMapFrame._width)
+    spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("quest-log layout reserves only the quest log", spacerPoints ~= nil
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -336,
+        spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+    browser:Show()
+    check("an explicit open is refused in the quest-log layout", sidebar:IsShown() == false)
+
+    -- A maximized map has room for the column beside the quest log.
+    WorldMapFrame._maximized = true
+    WorldMapFrame._minimized = false
+    WorldMapFrame._layoutHeight = 800
+    WorldMapFrame._width = 1000
+    browser:ReapplyDock()
+    check("maximized map beside the quest log shows the column", sidebar:IsShown() == true)
+    check("maximized map keeps its width", WorldMapFrame._width == 1000, WorldMapFrame._width)
+    spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("spacer reserves both strips", spacerPoints ~= nil
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -716,
+        spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+    sidebarPoints = rawget(sidebar, "_points")
+    check("column sits beside the quest log", sidebarPoints ~= nil
+        and sidebarPoints.TOPRIGHT ~= nil and sidebarPoints.TOPRIGHT.x == -336,
+        sidebarPoints and sidebarPoints.TOPRIGHT and tostring(sidebarPoints.TOPRIGHT.x))
+    check("maximized column beside the quest log is full height", sidebar:GetHeight() == 772,
+        sidebar:GetHeight())
+
+    WorldMapFrame.QuestLog._shown = false
+    browser:ReapplyDock()
+    spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("closing the quest log returns its strip", spacerPoints ~= nil
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
+        spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+    browser:Hide()
+    check("closing the column releases its strip", WorldMapFrame._width == 1000,
+        WorldMapFrame._width)
+    browser:Show()
+    check("maximizing restores the full column height", sidebar:GetHeight() == 772,
+        sidebar:GetHeight())
+
+    -- /fw browse opens the map but does not rearrange it.
+    browser:Hide()
+    WorldMapFrame._maximized = false
+    ns:ToggleBrowser()
+    check("/fw browse leaves the map layout alone", WorldMapFrame._maximized == false)
+    check("/fw browse shows the column", sidebar:IsShown() == true)
+
+    -- Stitched map art (Phase D): opt-in zone art on a continent canvas.
+    local canvas = newFrame("frame")
+    canvas.GetWidth = function() return 1000 end
+    canvas.GetHeight = function() return 500 end
+    canvas.GetFrameLevel = function() return 2 end
+    WorldMapFrame.GetCanvas = function() return canvas end
+    WorldMapFrame.GetMapID = function() return 1415 end
+    C_Map.GetMapInfo = function(mapID)
+        if mapID == 1415 then
+            return { name = "Elwynn Forest", mapType = Enum.UIMapType.Continent }
+        end
+        return { mapID = mapID, mapType = Enum.UIMapType.Zone }
+    end
+    C_Map.GetMapChildrenInfo = function() return { { mapID = 1420 }, { mapID = 1421 } } end
+    C_Map.GetMapRectOnMap = function(zoneID)
+        if zoneID == 1420 then return 0, 0.5, 0, 0.5 end
+        return 0.5, 1, 0.5, 1
+    end
+    C_Map.GetMapArtLayers = function()
+        return { { layerWidth = 100, layerHeight = 100, tileWidth = 50, tileHeight = 50 } }
+    end
+    C_Map.GetMapArtLayerTextures = function()
+        return { "tile-a", "tile-b", "tile-c", "tile-d" }
+    end
+    loadModule("Stitch.lua")("ForeverWayfinder", ns)
+    check("stitch builds zone textures", ns.Stitch:SetEnabled(true) == true
+        and #ns.Stitch:GetTextures() == 8, #ns.Stitch:GetTextures())
+    check("stitch records its host map", ns.Stitch:GetBuiltFor() == 1415)
+    local firstTile = ns.Stitch:GetTextures()[1]
+    local firstTilePoint = firstTile and rawget(firstTile, "_points")
+    check("stitch places the first tile at the top left", firstTilePoint ~= nil
+        and firstTilePoint.TOPLEFT ~= nil and firstTilePoint.TOPLEFT.x == 0
+        and firstTilePoint.TOPLEFT.y == 0)
+    ns.Stitch:SetEnabled(false)
+    check("stitch clears its textures", #ns.Stitch:GetTextures() == 0)
+    check("stitch toggle is stored", ns.db.stitchWorld == false)
+
+    -- Combat defers the build instead of touching the map.
+    InCombatLockdown = function() return true end
+    ns.Stitch:SetEnabled(true)
+    check("stitch defers in combat", #ns.Stitch:GetTextures() == 0)
+    InCombatLockdown = function() return false end
+    ns.Stitch:SetEnabled(false)
 
     ns:ResetSettings()
     check("reset restores pin scale", ns.db.pinScale == 1.0)

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Forever Wayfinder
-## Notes: Find vendors, trainers and service NPCs on the world map and minimap, with TomTom waypoints.
+## Notes: Find vendors, trainers, service NPCs, dungeon and raid entrances, and boat and zeppelin docks on the world map and minimap, with TomTom waypoints.
 ## Author: Chris Bunting
-## Version: 1.12.0
+## Version: 1.13.0
 ## Category: Map & Minimap
 ## SavedVariables: ForeverWayfinderDB
 ## Dependencies: QuestieDB, HandyNotes
@@ -15,9 +15,12 @@ Classification.lua
 Location.lua
 ZoneMap.lua
 Data.lua
+Travel.lua
 Waypoints.lua
 Search.lua
 Browser.lua
+MapDrag.lua
+Stitch.lua
 Pins.lua
 UI.lua
 Minimap.lua

@@ -1,7 +1,11 @@
 local ADDON, ns = ...
 
 ns.PLUGIN = "ForeverWayfinder"
-ns.VERSION = "1.12.0"
+-- The TOC owns the release number; reading it here keeps the settings footer
+-- from drifting when the version is bumped.
+ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version"))
+    or (GetAddOnMetadata and GetAddOnMetadata(ADDON, "Version"))
+    or "1.13.0"
 ns.PREFIX = "|cffd4af37Forever Wayfinder|r"
 
 local floor = math.floor
@@ -583,8 +587,13 @@ ns.categoryList = {
     { key = "mailbox", group = "services", name = "Mailboxes", icon = "Interface\\Minimap\\tracking\\mailbox" },
     { key = "auctioneer", group = "services", name = "Auctioneers", icon = "Interface\\Icons\\INV_Misc_Coin_01" },
     { key = "banker", group = "services", name = "Bankers", icon = "Interface\\Icons\\INV_Misc_Coin_02" },
-    { key = "flight", group = "services", name = "Flight Masters", icon = "Interface\\Minimap\\tracking\\flightmaster" },
     { key = "stable", group = "services", name = "Stable Masters", icon = "Interface\\Minimap\\tracking\\stablemaster" },
+
+    -- Travel
+    { key = "flight", group = "travel", name = "Flight Masters", icon = "Interface\\Minimap\\tracking\\flightmaster" },
+    { key = "dungeon", group = "travel", name = "Dungeons", icon = "Interface\\Icons\\INV_Misc_Key_13" },
+    { key = "raid", group = "travel", name = "Raids", icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01" },
+    { key = "boat", group = "travel", name = "Boats & Zeppelins", icon = "Interface\\Icons\\INV_Misc_Spyglass_02" },
 
     -- Trainers
     { key = "classTrainer", group = "trainers", name = "Class Trainers", icon = "Interface\\Minimap\\tracking\\class" },
@@ -615,6 +624,7 @@ end
 ns.categoryShort = {
     vendor = "Vendors", repair = "Repair", innkeeper = "Inns", mailbox = "Mailboxes",
     auctioneer = "Auctioneers", banker = "Bankers", flight = "Flight", stable = "Stable",
+    dungeon = "Dungeons", raid = "Raids", boat = "Boats",
     classTrainer = "Class", portal = "Portal", weapon = "Weapon", pet = "Battle Pets",
     otherTrainer = "Other", profession = "Professions", spirit = "Spirit",
     battlemaster = "Battlemasters", barber = "Barbers", transmog = "Transmog",
@@ -624,13 +634,15 @@ ns.categoryShort = {
 -- Used to pick one icon when a node belongs to several enabled categories. Specific service
 -- roles win over the generic vendor flag, trainers win over vendors.
 ns.iconPriority = {
-    "repair", "auctioneer", "banker", "innkeeper", "stable", "flight", "mailbox",
+    "repair", "auctioneer", "banker", "innkeeper", "stable", "flight",
+    "dungeon", "raid", "boat", "mailbox",
     "portal", "profession", "classTrainer", "weapon", "pet", "otherTrainer",
     "vendor", "spirit", "battlemaster", "barber", "transmog", "tabard",
 }
 
 ns.categoryGroups = {
-    { key = "services", title = "SERVICES", chip = "SERVICES", keys = { "vendor", "repair", "innkeeper", "mailbox", "auctioneer", "banker", "flight", "stable" } },
+    { key = "services", title = "SERVICES", chip = "SERVICES", keys = { "vendor", "repair", "innkeeper", "mailbox", "auctioneer", "banker", "stable" } },
+    { key = "travel", title = "TRAVEL", chip = "TRAVEL", keys = { "flight", "dungeon", "raid", "boat" } },
     { key = "trainers", title = "TRAINERS", chip = "TRAINERS", keys = { "classTrainer", "portal", "weapon", "pet", "otherTrainer" } },
     { key = "professions", title = "PROFESSION TRAINERS", chip = "PROFESSIONS", keys = { "profession" } },
     { key = "other", title = "OTHER POINTS OF INTEREST", chip = "OTHER", keys = { "spirit", "battlemaster", "barber", "transmog", "tabard" } },
@@ -662,6 +674,18 @@ function ns.GetGroupKeys(groupKey)
     return {}
 end
 
+-- A saved category filter is only valid while it belongs to the selected
+-- group; otherwise the list is filtered by a category the group never shows.
+function ns.CategoryInGroup(categoryKey, groupKey)
+    if type(categoryKey) ~= "string" then return false end
+    if groupKey == "all" then return ns.categoryByKey[categoryKey] ~= nil end
+    local keys = ns.GetGroupKeys(groupKey)
+    for index = 1, #keys do
+        if keys[index] == categoryKey then return true end
+    end
+    return false
+end
+
 ns.defaultCategories = {
     vendor = true,
     repair = true,
@@ -670,6 +694,9 @@ ns.defaultCategories = {
     auctioneer = true,
     banker = true,
     flight = true,
+    dungeon = true,
+    raid = true,
+    boat = true,
     stable = true,
     classTrainer = true,
     profession = true,
@@ -696,9 +723,9 @@ ns.defaults = {
     browserEnabled = true,
     browserMode = "map",
     browserGroup = "all",
-    browserCollapsed = false,
     browserCoords = true,
     browserNearMe = false,
+    stitchWorld = false,
 }
 
 --------------------------------------------------------------------------------------------
@@ -742,6 +769,7 @@ function ns:ShowCopyableReport(title, lines)
         frame:SetScript("OnDragStart", frame.StartMoving)
         frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
         Journal.Decorate(frame)
+        table.insert(UISpecialFrames, "ForeverWayfinderCopyReportFrame")
 
         local heading = Journal.Text(frame, 18, "", ns.Colors.gold, "LEFT")
         heading:SetPoint("TOPLEFT", 20, -18)
@@ -877,8 +905,8 @@ function ns:InitDB()
     self:CopyDefaults(db.categories, self.defaultCategories)
 
     local booleanKeys = { "enabled", "showWorldMap", "showMinimap", "showOnContinent",
-        "factionFilter", "showMinimapButton", "browserEnabled", "browserCollapsed",
-        "browserCoords", "browserNearMe" }
+        "factionFilter", "showMinimapButton", "browserEnabled",
+        "browserCoords", "browserNearMe", "stitchWorld" }
     for i = 1, #booleanKeys do
         local key = booleanKeys[i]
         if type(db[key]) ~= "boolean" then db[key] = self.defaults[key] end
@@ -889,9 +917,10 @@ function ns:InitDB()
     if not self.groupInfo[db.browserGroup] then
         db.browserGroup = self.defaults.browserGroup
     end
-    -- The category filter is optional; an unknown key is dropped rather than
-    -- resetting the group it was chosen from.
-    if type(db.browserCategory) ~= "string" or not self.categoryByKey[db.browserCategory] then
+    -- The category filter is optional; an unknown key, or one from another
+    -- group (for example a saved flight filter under SERVICES), is dropped.
+    if type(db.browserCategory) ~= "string" or not self.categoryByKey[db.browserCategory]
+        or not self.CategoryInGroup(db.browserCategory, db.browserGroup) then
         db.browserCategory = nil
     end
     for key, defaultValue in pairs(self.defaultCategories) do
@@ -910,7 +939,10 @@ function ns:InitDB()
         db.minimapAngle = db.minimapAngle % 360
     end
     db.uiPosition = self:ValidateSavedPosition(db.uiPosition)
-    db.browserPosition = self:ValidateSavedPosition(db.browserPosition)
+    -- The column is docked into the map frame now; an old free-floating
+    -- position has no meaning and is dropped, as is the retired rail mode.
+    db.browserPosition = nil
+    db.browserCollapsed = nil
     self.db = db
 end
 
@@ -918,7 +950,7 @@ function ns:ResetSettings()
     local db = self.db
     local refilter = db.factionFilter ~= self.defaults.factionFilter
     for key in pairs(db) do
-        if key ~= "uiPosition" and key ~= "minimapAngle" and key ~= "browserPosition" then
+        if key ~= "uiPosition" and key ~= "minimapAngle" then
             db[key] = nil
         end
     end
@@ -927,9 +959,12 @@ function ns:ResetSettings()
     self:CopyDefaults(db.categories, self.defaultCategories)
     self:Refresh()
     if self.UpdateUI then self:UpdateUI() end
-    if self.browser and self.browser.ApplyLayout then self.browser:ApplyLayout() end
-    -- Reset can flip the browser group, sort and collapse state; restyle the
-    -- chips and re-render so the panel never shows pre-reset state.
+    if self.browser and self.browser.ApplyLayout then
+        self.browser:ApplyLayout()
+        if self.browser.ApplyReservation then self.browser:ApplyReservation() end
+    end
+    -- Reset can change the browser group and sort order; restyle the chips
+    -- and re-render so the panel never shows pre-reset state.
     if self.browser and self.browser.ScheduleRefresh then self.browser:ScheduleRefresh(0) end
     -- Faction filtering happens while indexing, so rebuild when the reset
     -- changed it and pins would otherwise keep the old filter.
@@ -1004,15 +1039,16 @@ local function PrintHelp()
     ns:Print("Commands:")
     ns:Print("  /fw - open or close the settings panel")
     ns:Print("  /fw on | off - enable or disable all pins")
-    ns:Print("  /fw refresh - rebuild the NPC index")
+    ns:Print("  /fw refresh - rebuild the location index")
     ns:Print("  /fw reset - restore default settings")
-    ns:Print("  /fw search - search NPCs by name, category, or zone")
+    ns:Print("  /fw search - search locations by name, category, or zone")
     ns:Print("  /fw browse - open or close the world map location browser (this map or all zones)")
     ns:Print("  /fw find [text] - open the map and focus the location filter")
     ns:Print("  /fw clear - clear the last Forever Wayfinder waypoint")
     ns:Print("  /fw status - show index statistics")
     ns:Print("  /fw icon - diagnose the world map icon stack and spacing")
     ns:Print("  /fw map - diagnose map pins for the current map")
+    ns:Print("  /fw stitch - toggle the experimental stitched map art")
 end
 
 local function SlashOn()
@@ -1029,7 +1065,17 @@ end
 
 local function SlashRefresh()
     ns:StartScan()
-    ns:Print("Rebuilding the NPC index.")
+    ns:Print("Rebuilding the location index.")
+end
+
+local function SlashStitch()
+    if not ns.Stitch then
+        ns:Print("Stitched map art is not available on this client.")
+        return
+    end
+    local enabled = not (ns.db and ns.db.stitchWorld == true)
+    ns.Stitch:SetEnabled(enabled)
+    ns:Print(enabled and "Stitched map art on (experimental)." or "Stitched map art off.")
 end
 
 local function SlashReset()
@@ -1064,23 +1110,12 @@ local function SlashStatus()
     end
 
     if ns.browser and ns.browser.panel then
-        -- Name the dock the panel is really using right now: the quest
-        -- sidebar only appears while the player has a quest tracked.
-        local dock = "world map"
-        local liveSidebar = ns.GetQuestSidebar and ns.GetQuestSidebar()
-        if liveSidebar then
-            dock = "quest sidebar"
-        elseif ns.db.browserPosition then
-            dock = "custom position"
-        end
         local groupLabel = ns.groupInfo[ns.db.browserGroup]
             and ns.groupInfo[ns.db.browserGroup].short or ns.db.browserGroup
-        ReportLine(("Browser: %s, %s, %s group, %s, %s dock."):format(
-            ns.db.browserCollapsed and "collapsed" or "expanded",
+        ReportLine(("Browser: %s, %s group, %s, docked in the map frame."):format(
             ns.db.browserMode == "all" and "all zones" or "this map",
             groupLabel,
-            ns.db.browserNearMe and "near me" or "by name",
-            dock))
+            ns.db.browserNearMe and "near me" or "by name"))
     end
 
     local scan = ns.scan
@@ -1092,6 +1127,8 @@ local function SlashStatus()
             status = status .. (" (%d / %d NPCs"):format(scan.npcPos - 1, #scan.npcIds)
             if scan.phase == "objects" then
                 status = status .. (", %d / %d objects"):format(scan.objPos - 1, #scan.objIds)
+            elseif scan.phase == "travel" then
+                status = status .. ", travel places"
             end
             status = status .. ")"
         elseif ns.lastScan and ns.lastScan.state then
@@ -1100,11 +1137,16 @@ local function SlashStatus()
         ReportLine(status)
         if ns.lastScan and ns.lastScan.reason then ReportLine(ns.lastScan.reason) end
     else
-        ReportLine(("%d pins across %d maps from %d NPCs and %d mailboxes."):format(
-            ns.stat.nodes, ns.stat.mapCount, ns.stat.npcs, ns.stat.mailboxes))
-        ReportLine(("%d invalid records, %d invalid spawns, %d unavailable positions, %d suppressed spawns, %d unmapped areas."):format(
+        ReportLine(("%d pins across %d maps from %d NPCs, %d mailboxes and %d travel places."):format(
+            ns.stat.nodes, ns.stat.mapCount, ns.stat.npcs, ns.stat.mailboxes,
+            ns.stat.travelAdded or 0))
+        ReportLine(("%d invalid records, %d invalid spawns, %d unavailable positions, %d suppressed spawns, %d unmapped areas, %d travel places skipped."):format(
             ns.stat.invalidRecords or 0, ns.stat.invalidSpawns or 0,
-            ns.stat.unavailablePositions or 0, ns.stat.suppressedSpawns or 0, ns.stat.unmappedAreas or 0))
+            ns.stat.unavailablePositions or 0, ns.stat.suppressedSpawns or 0,
+            ns.stat.unmappedAreas or 0, ns.stat.travelSkipped or 0))
+        local worldPositions = ns.TravelWorldPositionsAvailable and ns.TravelWorldPositionsAvailable()
+        ReportLine("World-position travel conversion: " ..
+            (worldPositions and "available" or "unavailable (zone-map entrances only)"))
         for reason, count in pairs(ns.stat.invalidSpawnReasons or {}) do
             ReportLine(("Invalid spawn reason: %s = %d"):format(reason, count))
         end
@@ -1122,9 +1164,10 @@ local function SlashStatus()
                 index, tostring(item.name), tostring(item.id), tostring(item.areaID), item.spawnCount or 0))
         end
         if ns.lastScan then
-            ReportLine(("Last scan: %s; enumeration %.3fs; duration %.3fs; NPC errors %d; object errors %d."):format(
+            ReportLine(("Last scan: %s; enumeration %.3fs; duration %.3fs; NPC errors %d; object errors %d; travel errors %d."):format(
                 ns.lastScan.state or "unknown", ns.lastScan.enumerationDuration or 0,
-                ns.lastScan.duration or 0, ns.stat.npcErrors or 0, ns.stat.objectErrors or 0))
+                ns.lastScan.duration or 0, ns.stat.npcErrors or 0, ns.stat.objectErrors or 0,
+                ns.stat.travelErrors or 0))
             ReportLine(("Max scan slice: %.4fs / %d records."):format(
                 ns.lastScan.maxSliceDuration or 0, ns.lastScan.maxSliceProcessed or 0))
             for index, item in ipairs(ns.lastScan.errors or {}) do
@@ -1286,8 +1329,10 @@ local function SlashMap()
     end
     ReportLine("index mapIDs sample: " .. table.concat(sampleMaps, ","))
 
-    local tester = CreateFrame("Frame")
-    local tex = tester:CreateTexture(nil, "ARTWORK")
+    ns.iconCheckFrame = ns.iconCheckFrame or CreateFrame("Frame", nil, UIParent)
+    local tester = ns.iconCheckFrame
+    local tex = ns.iconCheckTexture or tester:CreateTexture(nil, "ARTWORK")
+    ns.iconCheckTexture = tex
     local badIcons, seen = {}, {}
     for _, category in ipairs(ns.categoryList) do
         local icon = category.icon
@@ -1327,6 +1372,7 @@ local SLASH_COMMANDS = {
     status = SlashStatus,
     icon = SlashIcon,
     map = SlashMap,
+    stitch = SlashStitch,
 }
 
 local function HandleSlash(message)

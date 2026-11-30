@@ -1,6 +1,6 @@
 # World Map Location Browser — Design
 
-**Status:** Shipped in 1.3.0 (2026-11-22) after the panel was redesigned to match the map frame; in-game visual geometry and map-change verification remain outstanding
+**Status:** Shipped in 1.3.0 (2026-11-22); placement and lifecycle amended in 1.13.0 (2026-11-29) when the panel became a reserved strip inside `WorldMapFrame`, mirroring the quest log. In-game visual geometry and map-change verification remain outstanding.
 **Date:** 2026-11-22  
 **Scope:** Forever Wayfinder 1.3.x  
 **Tracking issue:** the GitHub issue that links this document
@@ -19,7 +19,7 @@ The requested feature is a browsable list, attached to the world map, grouped by
 |---|---|---|
 | Index build | `Data.lua:246` (`ns:AddSpawn`) | `ns.index[mapID][coord] = { x, y, cats, entries, vendorIcon? }` |
 | Node/entry shape | `Data.lua:281`, `Data.lua:296` | Entries carry `name`, `sub`, `id`, `kind`, `categories` |
-| Categories and groups | `Core.lua:264`, `Core.lua:304` | 19 categories in three groups with icons |
+| Categories and groups | `Core.lua:578`, `Core.lua:632` | 22 categories in five groups with icons |
 | Icon priority | `Core.lua:298` | Order used to pick a single pin icon |
 | Pin rendering | `Pins.lua:124` (`handler:GetNodes2`) | HandyNotes provider; `ns:GetMapsFor` at `Pins.lua:48` |
 | Typed search | `Search.lua:23` (`ns:SearchEntries`), `Search.lua:129` | Requires a query; max 100 rows |
@@ -36,7 +36,7 @@ A panel docked to the right edge of `WorldMapFrame`, styled as a dark leather-an
 
 ### 3.1 Placement and lifecycle
 
-- Panel is a child of `WorldMapFrame`, docked inside the frame's right edge at `TOPRIGHT(-14, -56)` so it sits flush with the map chrome instead of floating over it. Height follows the frame (420–880 px, 96 px of vertical breathing room).
+- **Amended in 1.13.0:** the panel is again a `WorldMapFrame` child, docked at `TOPRIGHT(-3, -25)` in the frame's right-hand strip. It is not an overlay: the frame reserves its width (widening by it only while minimized), and `TitleCanvasSpacerFrame` is re-anchored so `ScrollContainer` ends before the column. With the quest log shown the column moves to the strip beside it, and the frame reserves both widths. Height follows the frame below the title band. The original 1.3.0 panel was docked at `TOPRIGHT(-14, -56)` and re-docked beside the quest log.
 - A round, Questie-style icon in the map's top-left icon stack toggles the panel and stays on the map whenever it is closed. Its geometry copies Blizzard's `WorldMapTrackingPinButtonTemplate` (25 px medallion, 20 px glyph, 54 px tracking border, HIGH strata). When Questie's Krowi_WorldMapButtons library is present the icon is registered through `lib:Add`, so the library owns its stack slot and reflows it with the map pin and Questie's button on every map change; a self-anchored fallback stacks under Blizzard's pin when the library is absent. Left-click toggles the panel; right-click opens the NPC search window. State persists as `db.browserEnabled`. `/fw icon` reports the library mode, managed buttons, anchor chain, screen rect and any overlap.
 - Shown only while the world map is shown and the index is ready; hidden with the map.
 - Displayed map ID: `WorldMapFrame:GetMapID()`, falling back to `C_Map.GetBestMapForUnit("player")`. Both wrapped in `pcall`.
@@ -102,9 +102,55 @@ Suggested phases: (A) `BrowseEntries` + tests, (B) panel with this-map mode, (C)
 - The only per-frame work while the panel is visible is the 0.25 s map-ID comparison.
 - A rebuild filters the flat row cache by scope; it does not traverse other maps' node tables or repeat category normalization.
 
+## 5.1 Map-frame dock amendment (1.13.0)
+
+The 1.3.0 panel was a child of `WorldMapFrame` but re-docked beside the quest
+sidebar and hidden unless the map was maximized, so it moved with the map and
+vanished in the map-plus-quest-log layout. In 1.13.0 it becomes a permanent
+part of the frame, using the mechanism Blizzard uses for the quest log:
+
+- the panel is a `WorldMapFrame` child anchored `TOPRIGHT(-3, -25)`; it is
+  shown and hidden only with the map;
+- `SetDisplayState` hooks reapply the reservation after any Blizzard layout
+  change, and `UpdateSpacerFrameAnchoring` hooks re-add the column's width;
+- while minimized the frame widens by the column's width (and the quest log's,
+  when shown), so the map keeps its 702 px viewport;
+- while maximized the column's width is taken out of the frame's existing
+  footprint, because the maximized map is already screen-sized;
+- the column's height is the frame's inner height (`height - 25 - 3`), not a
+  fixed cap, and it is recomputed on each `SetDisplayState`, on
+  `UpdateMaximizedSize`, and once after the map opens, so the column reaches
+  the frame's bottom edge in every layout;
+- the minimized map plus the quest log already fills the strip, so that
+  layout hides the column and reserves nothing; the column returns on
+  maximize or quest-log close when the user has it enabled, and an explicit
+  open in that layout is refused with a chat note;
+- `TitleCanvasSpacerFrame` ends before the column, so `ScrollContainer` (and
+  therefore the map viewport) does not run underneath it;
+- the frame-level reservation is skipped during combat and retried on
+  `PLAYER_REGEN_ENABLED`;
+- dragging and the saved free-floating position are removed, and so is the
+  collapse-to-rail mode: the column has no collapse glyph or narrow rail
+  layout, always reserves its full width, and the stale `browserCollapsed`
+  setting is dropped from saved variables. Section fold markers are separate
+  and still work.
+
+Right-button panning is separate from the dock (`MapDrag.lua`). The client's
+`MapCanvasScrollControllerMixin` pans on left drag only while the canvas is
+zoomed past its fit scale, and treats right release as navigate-up/zoom-out.
+The addon hooks the controller's mouse down/update/up, tracks the right drag
+against the same scroll extents, and moves both the target and current scroll
+so the canvas tracks the pointer. Once the pointer leaves the click slop the
+recorded press point is discarded, so releasing a pan does not also navigate.
+The hooks are scoped to `WorldMapFrame.ScrollContainer`; they do not change
+zoom levels, canvas size or other map canvases. Left drag is left to Blizzard.
+
+The 0.25 s map-ID guard is unchanged: map changes still do not reliably fire a
+hook on this client family, and it only runs while the map and panel are shown.
+
 ## 6. Risks and open questions
 
-- **Map frame geometry on Forever.** The panel's offset and default width (suggest 260–300 px) must be confirmed in-game; if the map has a right-side element (e.g. quest log), prefer a tabbed/collapsible panel or clamp to the screen.
+- **Map frame geometry on Forever.** The panel's offset and default width are confirmed against the docked layout; the column reserves a fixed strip and the map viewport ends before it, so there is no collapse mode to fall back on. Re-check after each client build.
 - **Map-change signal.** `SetMapID` hooks may not cover every transition on this client; the polling fallback must be verified by switching zone → continent → city.
 - **Large all-zones lists.** Thousands of nodes are indexed; the cap + filter is the mitigation. Grouping by category first (per the request) means a global name search across zones is better served by the existing search window.
 - **Duplicates across sections** are intentional; duplicates inside one section are not, and must be de-duplicated by `(kind, id)` like `AddSpawn` does.
@@ -119,7 +165,7 @@ Suggested phases: (A) `BrowseEntries` + tests, (B) panel with this-map mode, (C)
 5. "All zones" lists cross-zone locations grouped by category then zone, and waypoints resolve on the node's own map.
 6. Indexing and disabled states render without Lua errors; no rows are shown before `ns.ready`.
 7. The panel follows map changes and its visibility survives `/reload` via `db.browserEnabled`.
-8. `lua5.1 tests/run.lua`, `lua5.1 tests/search_ui.lua` and `lua5.1 tests/browser_ui.lua` pass, including the browse tests.
+8. `lua5.1 tests/run.lua` and `lua5.1 tests/ui-smoke.lua` pass, including the browse sections (the original standalone `search_ui.lua` and `browser_ui.lua` files were folded into `ui-smoke.lua`).
 9. `/fw browse` toggles the panel; README, CHANGELOG and TOC are updated.
 
 ## 8. Out of scope

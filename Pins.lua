@@ -183,7 +183,7 @@ function handler:OnEnter(uiMapID, coord)
     end
     local remaining = #node.entries - lastVisible
     if remaining > 0 then
-        GameTooltip:AddLine(("%d more NPCs — use /fw search"):format(remaining),
+        GameTooltip:AddLine(("%d more locations — use /fw search"):format(remaining),
             0.62, 0.59, 0.52)
     end
 
@@ -197,6 +197,9 @@ function handler:OnEnter(uiMapID, coord)
     if ns.Waypoints:IsAvailable() then
         GameTooltip:AddLine("Right-click to set a waypoint", 0.45, 0.78, 0.45)
     end
+    if ns.FindEntrance and ns.FindEntrance(node) then
+        GameTooltip:AddLine("Left-click to open the dungeon map", 0.55, 0.70, 1.00)
+    end
 
     GameTooltip:Show()
 end
@@ -206,13 +209,18 @@ function handler:OnLeave()
 end
 
 function handler:OnClick(button, down, uiMapID, coord)
-    if button ~= "RightButton" or down then return end
+    if down then return end
 
     local node = ns:GetNode(uiMapID, coord)
     if not node then return end
 
-    local ok, reason = ns.Waypoints:Set(uiMapID, node.x, node.y, ns:GetNodeTitle(node))
-    if not ok then ns:Print(reason) end
+    if button == "RightButton" then
+        local ok, reason = ns.Waypoints:Set(uiMapID, node.x, node.y, ns:GetNodeTitle(node))
+        if not ok then ns:Print(reason) end
+    elseif button == "LeftButton" then
+        local entrance = ns.FindEntrance and ns.FindEntrance(node)
+        if entrance then ns:OpenDungeonMap(entrance) end
+    end
 end
 
 function ns:RegisterHandyNotes()
@@ -221,7 +229,7 @@ function ns:RegisterHandyNotes()
     local options = {
         type = "toggle",
         name = "Forever Wayfinder",
-        desc = "Vendors, trainers and service NPCs on the world map and minimap.",
+        desc = "Vendors, trainers, service NPCs, flight masters, dungeon and raid entrances, and boat and zeppelin docks on the world map and minimap.",
         order = 100,
         get = function() return ns.db and ns.db.enabled end,
         set = function(_, value)

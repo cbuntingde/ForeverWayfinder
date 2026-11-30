@@ -389,8 +389,15 @@ function ns:FocusMap(mapID)
         if ok then return true end
     end
     if WorldMapFrame and type(WorldMapFrame.SetMapID) == "function" then
+        if InCombatLockdown and InCombatLockdown() then
+            ns:Print("Cannot open the map during combat.")
+            return false
+        end
         if not WorldMapFrame:IsShown() then
-            WorldMapFrame:Show()
+            if not pcall(WorldMapFrame.Show, WorldMapFrame) then
+                ns:Print("Cannot open the world map right now.")
+                return false
+            end
         end
         local ok = pcall(WorldMapFrame.SetMapID, WorldMapFrame, mapID)
         if ok then return true end

@@ -165,6 +165,7 @@ function ns:ResetIndex()
         nodes = 0, mapCount = 0, npcs = 0, mailboxes = 0,
         invalidRecords = 0, invalidSpawns = 0, unavailablePositions = 0,
         suppressedSpawns = 0, unmappedAreas = 0, npcErrors = 0, objectErrors = 0,
+        travelErrors = 0, travelSkipped = 0, travelAdded = 0,
         invalidSpawnReasons = {}, invalidSpawnSamples = {},
         unavailablePositionSamples = {}, unmappedAreaSamples = {},
     }
@@ -459,8 +460,26 @@ function ns:ScanStep()
         end
         scan.objPos = pos
         if pos > total then
-            scan.phase = "done"
+            scan.phase = "travel"
         end
+    end
+
+    if scan.phase == "travel" then
+        if not scan.travelDone then
+            local ok, err = pcall(self.IndexTravel, self)
+            if not ok then
+                scan.errors = scan.errors or {}
+                if #scan.errors < 5 then
+                    scan.errors[#scan.errors + 1] = {
+                        kind = "travel", id = "travel", message = tostring(err),
+                    }
+                end
+                self.stat.travelErrors = (self.stat.travelErrors or 0) + 1
+            end
+            scan.travelDone = true
+            processed = processed + 1
+        end
+        scan.phase = "done"
     end
 
     local sliceDuration = GetTime() - sliceStarted
@@ -488,10 +507,10 @@ function ns:ScanStep()
         }
         self:Refresh()
         if self.RefreshSearchResults then self:RefreshSearchResults() end
-        self:Print(("%d pins across %d maps (%.1fs; %d record errors, %d invalid spawns)."):format(
+        self:Print(("%d pins across %d maps (%.1fs; %d record errors, %d invalid spawns, %d travel places skipped)."):format(
             self.stat.nodes, self.stat.mapCount, self.lastScan.duration,
-            (self.stat.npcErrors or 0) + (self.stat.objectErrors or 0),
-            self.stat.invalidSpawns or 0))
+            (self.stat.npcErrors or 0) + (self.stat.objectErrors or 0) + (self.stat.travelErrors or 0),
+            self.stat.invalidSpawns or 0, self.stat.travelSkipped or 0))
     else
         if self.UpdateUIStatus then self:UpdateUIStatus() end
     end
@@ -546,7 +565,7 @@ function ns:StartScan()
     self.scan = {
         generation = generation, npcIds = npcIds, objIds = objIds,
         npcPos = 1, objPos = 1,
-        phase = #npcIds > 0 and "npcs" or "objects",
+        phase = #npcIds > 0 and "npcs" or (#objIds > 0 and "objects" or "travel"),
         bits = FlagBits(), startedAt = GetTime(),
         enumerationDuration = GetTime() - enumerationStarted, errors = {},
     }

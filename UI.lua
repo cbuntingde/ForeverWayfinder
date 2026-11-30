@@ -162,14 +162,19 @@ function ns:CreateUI()
                     x, y - offset, COLUMN_WIDTH, ROW_HEIGHT,
                     category.name, category.icon,
                     function() return ns.db.categories[key] end,
-                    function(value) ns.db.categories[key] = value end, LABEL_SIZE)
+                    function(value)
+                        ns.db.categories[key] = value
+                        -- Object enumeration is skipped at scan time while
+                        -- mailboxes are off, so re-enabling needs a rebuild.
+                        if key == "mailbox" and value then ns:StartScan() end
+                    end, LABEL_SIZE)
             end
         end
         y = y - GridRows(#keys) * ROW_HEIGHT - SECTION_GAP
     end
 
-    -- Display section: the five surface toggles and the four panel switches
-    -- share one grid, so the whole page stays inside a single screen.
+    -- Display section: the five surface toggles and the five panel switches
+    -- share one grid; the page scrolls when the screen is short.
     Journal.SectionBand(content, 0, y, SCROLL_WIDTH, "DISPLAY")
     y = y - SECTION_HEIGHT - 6
 
@@ -226,6 +231,12 @@ function ns:CreateUI()
             ns.db.browserNearMe = value
             if ns.browser and ns.browser.StyleNearButton then ns.browser:StyleNearButton() end
             ns:Refresh()
+        end)
+
+    frame.stitchRow = NextGridRow("Stitched art",
+        function() return ns.db.stitchWorld == true end,
+        function(value)
+            if ns.Stitch then ns.Stitch:SetEnabled(value) else ns.db.stitchWorld = value end
         end)
 
     y = y - GridRows(gridIndex) * ROW_HEIGHT - 8
@@ -333,7 +344,7 @@ function ns:CreateUI()
     end)
     frame.defaultsButton:SetPoint("LEFT", frame.refreshButton, "RIGHT", 8, 0)
 
-    frame.searchButton = Journal.Button(frame, "Search NPCs", 120, function()
+    frame.searchButton = Journal.Button(frame, "Search Places", 120, function()
         ns:ToggleSearchUI()
     end)
     frame.searchButton:SetPoint("LEFT", frame.defaultsButton, "RIGHT", 8, 0)
@@ -374,6 +385,9 @@ function ns:UpdateUI()
     end
     if frame.nearMeRow then
         frame.nearMeRow:Refresh()
+    end
+    if frame.stitchRow then
+        frame.stitchRow:Refresh()
     end
     if frame.waypointRow then
         frame.waypointRow:Refresh()

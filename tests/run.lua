@@ -25,6 +25,7 @@ end
 local ns = {}
 loadModule("Classification.lua")("ForeverWayfinder", ns)
 loadModule("Location.lua")("ForeverWayfinder", ns)
+loadModule("Travel.lua")("ForeverWayfinder", ns)
 
 -- Classification ------------------------------------------------------------
 
@@ -122,6 +123,166 @@ C_Map = nil
 GetZoneText = function() return nil end
 GetSubZoneText = function() return nil end
 eq("no C_Map format", ns.Location:Format(ns.Location:Read(), true), "Location unavailable")
+
+-- Travel --------------------------------------------------------------------
+
+local function travelConvert(continent, worldX, worldY)
+    return 1415 + continent, 0.5, 0.5
+end
+
+local travel, travelStats = ns.TravelSpawns(travelConvert,
+    { dungeon = true, raid = true, boat = true })
+eq("travel spawn count", #travel, 63)
+eq("travel converts every row", travelStats.skipped, 0)
+
+local counts = { dungeon = 0, raid = 0, boat = 0 }
+local names, ids = {}, {}
+local wellFormed, uniqueIds = true, true
+for index = 1, #travel do
+    local spawn = travel[index]
+    local entry = spawn.entry
+    if not ns.ClassificationIsPositiveInteger(spawn.mapID)
+        or not ns.ClassificationIsCoordinate(spawn.x)
+        or not ns.ClassificationIsCoordinate(spawn.y)
+        or type(spawn.cats) ~= "table" or type(entry) ~= "table"
+        or type(entry.name) ~= "string" or entry.name == ""
+        or not ns.ClassificationIsFiniteNumber(entry.id) then
+        wellFormed = false
+    end
+    for key in pairs(spawn.cats) do
+        if counts[key] then counts[key] = counts[key] + 1 end
+    end
+    names[entry.name] = (names[entry.name] or 0) + 1
+    if ids[entry.id] then uniqueIds = false end
+    ids[entry.id] = true
+end
+check("travel spawns are well formed", wellFormed)
+check("travel entry ids are unique", uniqueIds)
+eq("travel dungeon wings", counts.dungeon, 34)
+eq("travel raid wings", counts.raid, 6)
+eq("travel docks", counts.boat, 23)
+eq("travel includes Shadowfang Keep", names["Shadowfang Keep"], 1)
+eq("travel lists all Scarlet Monastery wings",
+    (names["Scarlet Monastery - Graveyard"] or 0) + (names["Scarlet Monastery - Library"] or 0)
+    + (names["Scarlet Monastery - Armory"] or 0) + (names["Scarlet Monastery - Cathedral"] or 0), 4)
+eq("travel lists both Booty Bay docks", names["Booty Bay - Ratchet"], 2)
+eq("travel labels Orgrimmar's zeppelin docks", names["Orgrimmar Zeppelins"], 4)
+
+for index = 1, #travel do
+    if travel[index].entry.name == "Molten Core" then
+        eq("raid label carries the level range", travel[index].entry.sub, "Raid 60-60")
+        eq("raid category", travel[index].cats.raid, true)
+    end
+end
+
+-- A spot already on a zone map needs no world conversion, so it still indexes
+-- when the client lacks GetMapPosFromWorldPos.
+local zoneOnly, zoneStats = ns.TravelSpawns(nil, { dungeon = true, raid = true, boat = true })
+eq("zone-only travel spawns", #zoneOnly, 9)
+eq("zone-only travel skips the world rows", zoneStats.skipped, 54)
+eq("zone-only first map", zoneOnly[1].mapID, 1416)
+
+local broken = ns.TravelSpawns(function() error("boom") end,
+    { dungeon = true, raid = false, boat = false })
+eq("failing conversion keeps zone rows", #broken, 9)
+
+local dungeonsOnly = ns.TravelSpawns(travelConvert,
+    { dungeon = true, raid = false, boat = false })
+eq("dungeon-only spawns", #dungeonsOnly, 34)
+local raidsOnly = ns.TravelSpawns(travelConvert,
+    { dungeon = false, raid = true, boat = false })
+eq("raid-only spawns", #raidsOnly, 6)
+local boatsOnly = ns.TravelSpawns(travelConvert,
+    { dungeon = false, raid = false, boat = true })
+eq("boat-only spawns", #boatsOnly, 23)
+local none = ns.TravelSpawns(travelConvert,
+    { dungeon = false, raid = false, boat = false })
+eq("all travel categories off", #none, 0)
+
+-- A conversion outside the map is rejected, not clamped onto its edge; the
+-- zone-normalized rows still index.
+local outOfRange, outOfRangeStats = ns.TravelSpawns(function() return 1415, 1.5, -0.5 end,
+    { dungeon = true, raid = true, boat = true })
+eq("out-of-range conversion keeps zone rows", #outOfRange, 9)
+eq("out-of-range conversion skips world rows", outOfRangeStats.skipped, 54)
+
+local floatEdge = ns.TravelSpawns(function() return 1415, 1 + 1e-7, -1e-7 end,
+    { dungeon = true, raid = false, boat = false })
+eq("float-edge x is accepted and clamped", floatEdge[1].x, 100)
+eq("float-edge y is accepted and clamped", floatEdge[1].y, 0)
+
+-- IndexTravel wrapper: the client call takes a plain position table.
+local function NewIndexHost()
+    local host = { stat = {}, added = {} }
+    function host:AddSpawn(mapID, x, y, cats, entry)
+        self.added[#self.added + 1] = { mapID = mapID, x = x, y = y, cats = cats, entry = entry }
+        return true
+    end
+    return host
+end
+
+local savedMap = C_Map
+local savedCombat = InCombatLockdown
+local savedFrame = WorldMapFrame
+local savedPrint = ns.Print
+ns.Print = function() end
+InCombatLockdown = nil
+WorldMapFrame = nil
+
+C_Map = { GetMapPosFromWorldPos = function(continentMap)
+    return continentMap, { x = 0.5, y = 0.5 }
+end }
+local host = NewIndexHost()
+local added = ns.IndexTravel(host)
+eq("IndexTravel adds all travel places", added, 63)
+eq("IndexTravel counts no skips", host.stat.travelSkipped, 0)
+eq("IndexTravel passes the zone map through", host.added[1].mapID, 1415)
+eq("IndexTravel keeps the instance map", host.added[1].entry.instanceMapID, 33)
+check("IndexTravel stores a plain-table conversion", host.added[1].x == 50 and host.added[1].y == 50)
+
+C_Map = { GetMapPosFromWorldPos = function()
+    return 1415, { GetXY = function() return 0.25, 0.75 end }
+end }
+local vectorHost = NewIndexHost()
+eq("IndexTravel accepts GetXY positions", ns.IndexTravel(vectorHost), 63)
+check("GetXY coordinates are used", vectorHost.added[1].x == 25 and vectorHost.added[1].y == 75)
+
+C_Map = { GetMapPosFromWorldPos = function() error("boom") end }
+local failingHost = NewIndexHost()
+eq("IndexTravel survives a failing conversion", ns.IndexTravel(failingHost), 9)
+eq("IndexTravel counts failing rows", failingHost.stat.travelSkipped, 54)
+
+C_Map = nil
+local missingHost = NewIndexHost()
+eq("IndexTravel without world lookup adds zone rows", ns.IndexTravel(missingHost), 9)
+eq("IndexTravel without world lookup counts skips", missingHost.stat.travelSkipped, 54)
+
+-- Dungeon pins: the entrance entry carries the instance map, and opening it
+-- is refused in combat or when the client has no map for the instance.
+local entranceNode = { entries = { { kind = "npc", id = 1 },
+    { kind = "entrance", id = 900000330, instanceMapID = 33 } } }
+eq("FindEntrance returns the entrance", ns.FindEntrance(entranceNode).instanceMapID, 33)
+eq("FindEntrance ignores ordinary nodes", ns.FindEntrance({ entries = { { kind = "npc", id = 1 } } }), nil)
+
+local openedMap
+C_Map = {
+    GetMapInfo = function(mapID) return { mapID = mapID } end,
+    OpenWorldMap = function(mapID) openedMap = mapID return true end,
+}
+eq("OpenDungeonMap opens the instance", ns:OpenDungeonMap({ instanceMapID = 33 }), true)
+eq("OpenDungeonMap uses the instance map", openedMap, 33)
+
+InCombatLockdown = function() return true end
+eq("OpenDungeonMap refuses combat", ns:OpenDungeonMap({ instanceMapID = 33 }), false)
+InCombatLockdown = nil
+
+C_Map = { GetMapInfo = function() return nil end }
+eq("OpenDungeonMap reports a missing map", ns:OpenDungeonMap({ instanceMapID = 33 }), false)
+
+C_Map = savedMap
+InCombatLockdown = savedCombat
+WorldMapFrame = savedFrame
+ns.Print = savedPrint
 
 print(("%d checks, %d failures"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)

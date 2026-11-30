@@ -1,7 +1,10 @@
 local ADDON, ns = ...
 
--- World-map location browser. The panel is a child of WorldMapFrame and docks to
--- the map's right edge; a round icon in the map's top-left icon stack toggles it.
+-- World-map location browser. The column lives inside WorldMapFrame, in the
+-- same right-hand strip the quest log uses: the map frame reserves the width
+-- and its scroll container ends before the column, so the map makes room
+-- instead of being covered. A round icon in the map's top-left icon stack
+-- toggles it.
 local Browser = {}
 ns.Browser = Browser
 Browser.collapsed = {}
@@ -14,8 +17,6 @@ local Journal = ns.Journal
 local SPINE_WIDTH = 28
 local GUTTER = 14
 local PANEL_WIDTH = 380
-local COLLAPSED_WIDTH = 220
-local COLLAPSED_HEIGHT = 84
 
 -- Spacing scale on a 4 px base. Every gap in the column comes from this table
 -- so the vertical rhythm survives a change in one block's height.
@@ -31,9 +32,14 @@ local FACET_COLUMNS = 3
 local NEAR_WIDTH = 84
 local FOOTER_HEIGHT = 32
 
--- The map draws its cursor strip and title bar over the top of the frame; the
--- column starts below that band instead of covering it.
-local MAP_TOP_INSET = 112
+-- The quest log docks just under the frame's top border; the column uses the
+-- same inset so it reads as part of the frame rather than a floating window.
+local MAP_TOP_INSET = 25
+-- The quest log docks at -3/-25 inside the frame; the column follows the same
+-- inset and sits to the left of the quest log when it is shown.
+local DOCK_RIGHT = 3
+local DOCK_BOTTOM = 3
+local TITLE_CANVAS_SPACER_HEIGHT = 67
 
 local CONTENT_LEFT = SPINE_WIDTH + GUTTER
 local CONTENT_RIGHT = PANEL_WIDTH - GUTTER
@@ -113,32 +119,21 @@ local function CursorUI()
     return x / scale, y / scale
 end
 
--- Blizzard's map quest sidebar owns the right edge when shown. Docking to it
--- keeps the two panels side by side instead of stacked.
-local function GetQuestSidebar()
-    local frame = _G.QuestMapFrame
-    if not frame or type(frame.IsShown) ~= "function" or type(frame.GetWidth) ~= "function" then
-        return nil
-    end
-    local shownOk, shown = pcall(frame.IsShown, frame)
-    if not shownOk or not shown then return nil end
-    local widthOk, width = pcall(frame.GetWidth, frame)
-    if not widthOk or type(width) ~= "number" or width < 40 then return nil end
-    return frame
-end
-
--- Exposed so the status report can name the live dock target instead of
--- whatever was docked when the panel was first placed.
-ns.GetQuestSidebar = GetQuestSidebar
-
+-- The column copies the map frame's inner height so its bottom edge sits on
+-- the frame's bottom edge. The frame is 534 tall while minimized and grows to
+-- most of the screen when maximized, so this has to be recomputed each time
+-- the display state changes.
 local function DesiredHeight()
     local height = WorldMapFrame and WorldMapFrame.GetHeight and WorldMapFrame:GetHeight() or 0
+    if type(height) ~= "number" or height <= 0 then
+        height = UIParent and UIParent.GetHeight and UIParent:GetHeight() or 0
+    end
     if type(height) ~= "number" or height <= 0 then height = 640 end
-    return math.max(440, math.min(height - MAP_TOP_INSET - 16, 880))
+    return math.max(320, height - MAP_TOP_INSET - DOCK_BOTTOM)
 end
 
 local function RaiseTo(region, parent, offset)
-    region:SetFrameStrata("FULLSCREEN_DIALOG")
+    region:SetFrameStrata("HIGH")
     if parent and parent.GetFrameLevel then
         local ok, level = pcall(parent.GetFrameLevel, parent)
         if ok and type(level) == "number" then region:SetFrameLevel(level + offset) end
@@ -173,58 +168,176 @@ end
 -- Panel construction
 --------------------------------------------------------------------------------------------
 
-function Browser:PlaceDefault()
-    self.panel:ClearAllPoints()
-    local sidebar = GetQuestSidebar()
-    if sidebar then
-        self.questSidebar = sidebar
-        local ok = pcall(self.panel.SetPoint, self.panel, "TOPRIGHT", sidebar, "TOPLEFT", -8, 0)
-        if ok then return end
-    end
-    self.questSidebar = nil
-    self.panel:SetPoint("TOPRIGHT", WorldMapFrame, "TOPRIGHT", -14, -MAP_TOP_INSET)
+-- The quest log, when shown, already owns the frame's rightmost strip. The
+-- column takes the strip beside it, so both stay inside the frame and the map
+-- viewport ends before either of them.
+function Browser:GetQuestLogWidth(frame)
+    frame = frame or WorldMapFrame
+    local quest = frame and frame.QuestLog
+    if not quest or type(quest.IsShown) ~= "function" or not quest:IsShown() then return 0 end
+    local width = frame.questLogWidth
+    if type(width) ~= "number" then width = 333 end
+    return width
 end
 
--- A saved position can put the column under the map's cursor strip and title
--- bar, so a restored anchor is pulled down until its top clears that band.
-function Browser:KeepBelowMapHeader()
+function Browser:GetReserveWidth()
+    local panel = self.panel
+    if not panel or not panel:IsShown() then return 0 end
+    return PANEL_WIDTH
+end
+
+function Browser:GetDockHeight()
+    return DesiredHeight()
+end
+
+function Browser:IsMapMinimized(frame)
+    frame = frame or WorldMapFrame
+    if not frame then return false end
+    if type(frame.IsMinimized) == "function" then
+        local ok, value = pcall(frame.IsMinimized, frame)
+        return ok and value == true
+    end
+    if type(frame.IsMaximized) == "function" then
+        local ok, value = pcall(frame.IsMaximized, frame)
+        return ok and value ~= true
+    end
+    return false
+end
+
+-- The minimized map plus the quest log already fill the frame's right strip.
+-- There is no room for a second column there, so the column stays closed and
+-- reserves nothing until the map is maximized or the quest log is closed.
+function Browser:IsLayoutBlocked(frame)
+    frame = frame or WorldMapFrame
+    if not frame then return false end
+    local quest = frame.QuestLog
+    if not quest or type(quest.IsShown) ~= "function" or not quest:IsShown() then
+        return false
+    end
+    return self:IsMapMinimized(frame)
+end
+
+function Browser:PlaceDefault()
     local panel = self.panel
     local frame = WorldMapFrame
-    if not panel or not frame or type(panel.GetTop) ~= "function" then return end
-    local mapTop = type(frame.GetTop) == "function" and frame:GetTop() or nil
-    local panelTop = panel:GetTop()
-    if type(mapTop) ~= "number" or type(panelTop) ~= "number" then return end
-    local limit = mapTop - MAP_TOP_INSET
-    if panelTop <= limit then return end
-    local mapRight = type(frame.GetRight) == "function" and frame:GetRight() or nil
-    local panelRight = type(panel.GetRight) == "function" and panel:GetRight() or nil
-    if type(mapRight) ~= "number" or type(panelRight) ~= "number" then return end
+    if not panel or not frame then return end
+    local questWidth = self:GetQuestLogWidth(frame)
     panel:ClearAllPoints()
-    panel:SetPoint("TOPRIGHT", frame, "TOPRIGHT", panelRight - mapRight, -MAP_TOP_INSET)
+    panel:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -DOCK_RIGHT - questWidth, -MAP_TOP_INSET)
 end
 
-function Browser:RestorePosition()
-    local position = ns.ValidateSavedPosition and ns.ValidateSavedPosition(ns.db.browserPosition) or nil
-    if not position then
-        self:PlaceDefault()
+-- Blizzard's UpdateSpacerFrameAnchoring reserves the quest log's width by
+-- moving TitleCanvasSpacerFrame (and with it the map ScrollContainer) left.
+-- Re-anchor it with our strip added, keeping Blizzard's vertical offset.
+function Browser:ApplySpacer(reserve)
+    -- A partial reservation (width applied, spacer not, or the reverse) would
+    -- squeeze the map into a frame too narrow for it; leave the overlay in
+    -- place until the full reservation can be applied out of combat.
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then return end
+    local frame = WorldMapFrame
+    local spacer = frame and frame.TitleCanvasSpacerFrame
+    if not spacer or type(spacer.SetPoint) ~= "function" then return end
+    if reserve == nil then reserve = self:GetReserveWidth() end
+    local questWidth = self:GetQuestLogWidth(frame)
+    local y = -TITLE_CANVAS_SPACER_HEIGHT
+    local ok, point, _, _, _, pointY = pcall(spacer.GetPoint, spacer, 2)
+    if ok and (point == "BOTTOMRIGHT" or point == "TOPRIGHT") and type(pointY) == "number" then
+        y = pointY
+    end
+    spacer:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -DOCK_RIGHT - questWidth - reserve, y)
+end
+
+-- Reserve the column's strip the way SetQuestLogPanelShown reserves the quest
+-- log: minimized maps grow by the strip (so the map keeps its 702 px viewport);
+-- a maximized map is already wide enough, so the strip is taken out of it.
+-- The panel is hidden in a blocked layout, and its strip has to be released
+-- in the same pass; the height still tracks the frame so it is correct when
+-- the column returns.
+function Browser:SyncDockVisibility()
+    local panel = self.panel
+    if not panel or not WorldMapFrame then return end
+    if self:IsLayoutBlocked() then
+        if panel:IsShown() then
+            self:HideRowTooltip()
+            panel:Hide()
+            self.blockedHidden = true
+            self:UpdateIcon()
+        end
         return
     end
-    self.panel:ClearAllPoints()
-    local parent = position.relative == "ui" and UIParent or WorldMapFrame
-    self.panel:SetPoint(position.point, parent, position.relativePoint, position.x, position.y)
-    if position.relative ~= "ui" then self:KeepBelowMapHeader() end
+    if self.blockedHidden then
+        self.blockedHidden = false
+        if WorldMapFrame:IsShown() and ns.db and ns.db.browserEnabled ~= false then
+            self:AutoShow()
+        end
+    end
 end
 
-function Browser:SavePosition()
-    local point, relativeTo, relativePoint, x, y = self.panel:GetPoint(1)
-    if type(point) ~= "string" or type(x) ~= "number" or type(y) ~= "number" then return end
-    ns.db.browserPosition = {
-        point = point,
-        relativePoint = type(relativePoint) == "string" and relativePoint or point,
-        x = x,
-        y = y,
-        relative = relativeTo == UIParent and "ui" or "frame",
-    }
+-- The panel copies the map frame's inner height, so a maximize, minimize, or
+-- quest-log toggle has to re-run the band layout as well as the reservation.
+function Browser:ReapplyDock()
+    if ns.browser ~= self then return end
+    self:SyncDockVisibility()
+    self:ApplyLayout()
+    self:ApplyReservation()
+end
+
+function Browser:ApplyReservation()
+    local panel = self.panel
+    local frame = WorldMapFrame
+    if not panel or not frame then return end
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+        self.dockPending = true
+        return
+    end
+    self.dockPending = false
+
+    local reserve = self:GetReserveWidth()
+    local questWidth = self:GetQuestLogWidth(frame)
+    local minimized = self:IsMapMinimized(frame)
+
+    if minimized and type(frame.minimizedWidth) == "number" then
+        local extra = questWidth + reserve
+        if type(SetUIPanelAttribute) == "function" then
+            pcall(SetUIPanelAttribute, frame, "extraWidth", extra)
+        end
+        local target = frame.minimizedWidth + extra
+        local width = type(frame.GetWidth) == "function" and frame:GetWidth() or target
+        if type(width) ~= "number" or math.abs(width - target) >= 0.5 then
+            if type(frame.SetWidth) == "function" then frame:SetWidth(target) end
+        end
+        if type(UpdateUIPanelPositions) == "function" then pcall(UpdateUIPanelPositions, frame) end
+    else
+        -- Maximized: the sidebar lives inside the frame's existing footprint.
+        if type(SetUIPanelAttribute) == "function" then
+            pcall(SetUIPanelAttribute, frame, "extraWidth", 0)
+        end
+    end
+
+    self:PlaceDefault()
+    if type(frame.UpdateSpacerFrameAnchoring) == "function" then
+        pcall(frame.UpdateSpacerFrameAnchoring, frame)
+    end
+    self:ApplySpacer(reserve)
+
+    if self.appliedReserve ~= reserve or self.appliedMinimized ~= minimized then
+        self.appliedReserve = reserve
+        self.appliedMinimized = minimized
+        self:ScheduleStitchRefresh()
+    end
+end
+
+-- The stitched overlay sizes itself from the map canvas, which changes when
+-- the column's strip is reserved. Rebuild it once the layout has settled.
+function Browser:ScheduleStitchRefresh()
+    if not (ns.Stitch and ns.db and ns.db.stitchWorld) then return end
+    if not (C_Timer and C_Timer.After) then return end
+    C_Timer.After(0, function()
+        if ns.browser == self and ns.db and ns.db.stitchWorld and ns.Stitch then
+            ns.Stitch:Clear()
+            ns.Stitch:Refresh()
+        end
+    end)
 end
 
 local function GetMapLabel(mapID)
@@ -288,7 +401,11 @@ function Browser:PlaceIcon()
         icon:SetPoint("TOPLEFT", target, "BOTTOMLEFT", 0, 0)
         return
     end
-    local canvas = WorldMapFrame and WorldMapFrame.GetCanvasContainer and WorldMapFrame:GetCanvasContainer()
+    local canvas
+    if WorldMapFrame and WorldMapFrame.GetCanvasContainer then
+        local ok, result = pcall(WorldMapFrame.GetCanvasContainer, WorldMapFrame)
+        if ok then canvas = result end
+    end
     if canvas then
         -- A hidden pin does not reserve its slot, so start at the canvas corner.
         icon:SetPoint("TOPLEFT", canvas, "TOPLEFT", 3, shown and -36 or 0)
@@ -404,19 +521,6 @@ function Browser:CreateIcon()
         pcall(lib.SetPoints)
     else
         self:PlaceIcon()
-    end
-    return icon
-end
-
-function Browser:EnsureIcon()
-    if not WorldMapFrame then return nil end
-    local icon = self.icon or self:CreateIcon()
-    icon:Show()
-    if icon.managed then
-        -- Showing a previously hidden button can collapse a reserved slot;
-        -- let Krowi reflow the stack now that visibility is final.
-        local lib = GetKrowiLib()
-        if lib and type(lib.SetPoints) == "function" then pcall(lib.SetPoints) end
     end
     return icon
 end
@@ -1012,38 +1116,16 @@ function ns:CreateBrowserUI()
     self.browser = browser
     browser.collapsed = browser.collapsed or {}
 
+    -- The column is a map-frame child, like the quest log: it is part of the
+    -- frame rather than a window floating over the screen.
     local panel = CreateFrame("Frame", "ForeverWayfinderBrowserFrame", WorldMapFrame,
         BackdropTemplateMixin and "BackdropTemplate" or nil)
     browser.panel = panel
     panel:SetSize(PANEL_WIDTH, DesiredHeight())
+    panel:SetPoint("TOPRIGHT", WorldMapFrame, "TOPRIGHT", -DOCK_RIGHT, -MAP_TOP_INSET)
     RaiseTo(panel, WorldMapFrame, 10)
-    panel:SetClampedToScreen(true)
-    panel:SetMovable(true)
     panel:EnableMouse(true)
-    panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", panel.StartMoving)
-    panel:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        browser:SavePosition()
-    end)
-
-    -- Clicking the collapsed rail expands it; dragging still moves the panel.
-    local pressedX, pressedY
-    panel:SetScript("OnMouseDown", function(_, button)
-        if button ~= "LeftButton" then return end
-        pressedX, pressedY = CursorUI()
-    end)
-    panel:SetScript("OnMouseUp", function(_, button)
-        if button ~= "LeftButton" then return end
-        local x, y = CursorUI()
-        local moved = math.abs(x - (pressedX or x)) + math.abs(y - (pressedY or y)) > 4
-        pressedX, pressedY = nil, nil
-        if not moved and ns.db and ns.db.browserCollapsed then
-            browser:ToggleCollapsed()
-        end
-    end)
     browser:StyleColumn(panel)
-    browser:RestorePosition()
 
     -- Vertical rhythm: every block below is placed from the one above it, so
     -- the column keeps its spacing when a block changes height.
@@ -1076,29 +1158,6 @@ function ns:CreateBrowserUI()
     close:SetPoint("TOPRIGHT", -10, -11)
 
     -- Borderless glyph beside the close button; the header stays uncluttered.
-    local collapse = CreateFrame("Button", nil, header)
-    collapse:SetSize(18, 18)
-    collapse.mark = Journal.Text(collapse, 13, "<", ns.Colors.gold)
-    collapse.mark:SetPoint("CENTER", 0, 1)
-    collapse:SetScript("OnEnter", function(self)
-        self.mark:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
-        if GameTooltip then
-            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-            GameTooltip:AddLine(ns.db.browserCollapsed and "Expand locations" or "Collapse to a rail",
-                1.00, 0.82, 0.00)
-            GameTooltip:Show()
-        end
-    end)
-    collapse:SetScript("OnLeave", function(self)
-        self.mark:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-    collapse:SetScript("OnClick", function() browser:ToggleCollapsed() end)
-    collapse:SetPoint("TOPRIGHT", -38, -12)
-    panel.collapseButton = collapse
-
-    -- Settings live behind the minimap button too, but the column is where
-    -- the user is when they want to change what it lists.
     local settings = CreateFrame("Button", nil, header)
     settings:SetSize(22, 18)
     settings.mark = Journal.Text(settings, 10, "SET", ns.Colors.gold)
@@ -1122,7 +1181,7 @@ function ns:CreateBrowserUI()
     panel.settingsButton = settings
 
     -- Location strip: the player on the left, the cursor over the map art on
-    -- the right. Stays visible when the column is collapsed to its rail.
+    -- the right.
     local strip = CreateFrame("Frame", nil, panel)
     strip:SetPoint("TOPLEFT", SPINE_WIDTH, -HEADER_HEIGHT)
     strip:SetPoint("TOPRIGHT", 0, -HEADER_HEIGHT)
@@ -1389,7 +1448,10 @@ function ns:CreateBrowserUI()
 
     if WorldMapFrame.HookScript then
         WorldMapFrame:HookScript("OnShow", function()
-            if ns.browser == browser then browser:AutoShow() end
+            if ns.browser == browser then browser:OnMapShown() end
+        end)
+        WorldMapFrame:HookScript("OnHide", function()
+            if ns.browser == browser then browser:OnMapHidden() end
         end)
     end
     if type(hooksecurefunc) == "function" and type(WorldMapFrame.SetMapID) == "function" then
@@ -1415,9 +1477,41 @@ function ns:CreateBrowserUI()
         end)
     end
 
+    if type(hooksecurefunc) == "function" then
+        -- Every Blizzard layout change runs through SetDisplayState; reapply
+        -- the reserved strip afterwards so a quest-log toggle or a
+        -- maximize/minimize cannot leave the map underneath the column.
+        if type(WorldMapFrame.SetDisplayState) == "function" then
+            pcall(hooksecurefunc, WorldMapFrame, "SetDisplayState", function()
+                if ns.browser == browser then browser:ReapplyDock() end
+            end)
+        end
+        if type(WorldMapFrame.UpdateSpacerFrameAnchoring) == "function" then
+            pcall(hooksecurefunc, WorldMapFrame, "UpdateSpacerFrameAnchoring", function()
+                if ns.browser == browser then browser:ApplySpacer() end
+            end)
+        end
+        if type(WorldMapFrame.UpdateMaximizedSize) == "function" then
+            pcall(hooksecurefunc, WorldMapFrame, "UpdateMaximizedSize", function()
+                if ns.browser == browser then
+                    browser:ReapplyDock()
+                    browser:ScheduleStitchRefresh()
+                end
+            end)
+        end
+    end
+    if not browser.regenFrame then
+        local regen = CreateFrame("Frame")
+        regen:RegisterEvent("PLAYER_REGEN_ENABLED")
+        regen:SetScript("OnEvent", function()
+            if ns.browser == browser and browser.dockPending then browser:ReapplyDock() end
+        end)
+        browser.regenFrame = regen
+    end
+
     panel:Hide()
     if WorldMapFrame:IsShown() then
-        browser:AutoShow()
+        browser:OnMapShown()
     elseif GetKrowiLib() and type(WorldMapFrame.overlayFrames) == "table" and not browser.icon then
         -- The map frame exists even while closed. Register now so Krowi assigns
         -- our slot after Blizzard's pin and reflows it on the first map change.
@@ -1452,9 +1546,50 @@ end
 function Browser:UpdateIcon()
     -- The icon lives on the map frame. Create it lazily: WorldMapFrame's overlay
     -- frames and Questie's button library may not exist until the map is built.
+    -- The icon exists only while the map is open, like the column.
     if not WorldMapFrame or not WorldMapFrame:IsShown() then return end
-    self:EnsureIcon()
+    local icon = self.icon or self:CreateIcon()
+    icon:SetShown(true)
+    if icon.managed then
+        -- Showing or hiding a managed button collapses or frees its slot; let
+        -- Krowi reflow the stack now that visibility is final.
+        local lib = GetKrowiLib()
+        if lib and type(lib.SetPoints) == "function" then pcall(lib.SetPoints) end
+    end
     self:PlaceIcon()
+end
+
+-- The map's own OnHide takes the column with it. This does not touch the saved
+-- position or the auto-show setting.
+function Browser:OnMapHidden()
+    if not self.panel then return end
+    self:HideRowTooltip()
+    self.panel:Hide()
+    self:ApplyReservation()
+end
+
+function Browser:OnMapShown()
+    if not self.panel then return end
+    -- The column sits above the map but below tooltips; the map's level can be
+    -- changed by other addons, so raise it again on every open.
+    RaiseTo(self.panel, WorldMapFrame, 10)
+    if not ns.db or ns.db.browserEnabled == false then
+        self.blockedHidden = false
+        self.panel:Hide()
+        self:ApplyReservation()
+        self:UpdateIcon()
+        return
+    end
+    self:AutoShow()
+    -- The frame can still be settling into its maximized size on the frame
+    -- after OnShow; take the final height once the layout pass is done.
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0, function()
+            if ns.browser == self and self.panel and self.panel:IsShown() then
+                self:ReapplyDock()
+            end
+        end)
+    end
 end
 
 function Browser:UpdateLocation()
@@ -1462,7 +1597,6 @@ function Browser:UpdateLocation()
     if not panel or not panel.locationLabel or not panel:IsShown() then return end
 
     local info = ns.Location:Read()
-    local collapsed = ns.db and ns.db.browserCollapsed == true
     local showCoords = not (ns.db and ns.db.browserCoords == false)
     -- The strip carries its own "YOU" tag, so the location line is always the
     -- compact form.
@@ -1497,9 +1631,8 @@ function Browser:UpdateCursor()
         end
     end
 
-    local collapsed = ns.db and ns.db.browserCollapsed == true
     local showCoords = not (ns.db and ns.db.browserCoords == false)
-    if collapsed or not showCoords or self:GetMode() ~= "map"
+    if not showCoords or self:GetMode() ~= "map"
         or not WorldMapFrame or not WorldMapFrame:IsShown()
         or type(WorldMapFrame.GetCanvas) ~= "function" then
         return clear()
@@ -1540,9 +1673,8 @@ end
 function Browser:ApplyLayout()
     local panel = self.panel
     if not panel then return end
-    local collapsed = ns.db and ns.db.browserCollapsed == true
-    local height = collapsed and COLLAPSED_HEIGHT or DesiredHeight()
-    panel:SetWidth(collapsed and COLLAPSED_WIDTH or PANEL_WIDTH)
+    local height = self:GetDockHeight()
+    panel:SetWidth(PANEL_WIDTH)
     panel:SetHeight(height)
     -- The spine fills the column, so both band stacks use the column's height
     -- rather than waiting for a layout pass.
@@ -1550,60 +1682,35 @@ function Browser:ApplyLayout()
     if panel.spine then
         Journal.LayoutBands(panel.spine, panel.spine.bands, SPINE_TOP, SPINE_BOTTOM, height)
     end
-    if panel.scopeBar then panel.scopeBar:SetShown(not collapsed) end
-    if panel.nearButton then panel.nearButton:SetShown(not collapsed) end
-    if panel.filter then panel.filter:SetShown(not collapsed) end
-    if panel.quickBar then panel.quickBar:SetShown(not collapsed) end
-    if panel.facetBar then panel.facetBar:SetShown(not collapsed) end
-    if panel.cursorLabel and collapsed then
-        panel.cursorLabel:Hide()
-        panel.cursorText = ""
+    if panel.placeholder and panel.UpdatePlaceholder then
+        panel.UpdatePlaceholder()
     end
-    if panel.page then panel.page:SetShown(not collapsed) end
-    if panel.footerRule then panel.footerRule:SetShown(not collapsed) end
-    if panel.status then panel.status:SetShown(not collapsed) end
-    if panel.clearButton then panel.clearButton:SetShown(not collapsed) end
-    if panel.placeholder then
-        if collapsed then
-            panel.placeholder:Hide()
-        elseif panel.UpdatePlaceholder then
-            panel.UpdatePlaceholder()
-        end
-    end
-    if collapsed and panel.filter and type(panel.filter.ClearFocus) == "function" then
-        panel.filter:ClearFocus()
-    end
-    if panel.collapseButton then
-        panel.collapseButton.mark:SetText(collapsed and ">" or "<")
-    end
-    -- The spine lettering needs room the collapsed rail does not have.
-    if panel.spineLabel then panel.spineLabel:SetShown(not collapsed) end
     if panel.scopeTitle then
-        panel.scopeTitle:SetFontObject(Journal.Font(collapsed and 11 or 15))
+        panel.scopeTitle:SetFontObject(Journal.Font(15))
     end
-    -- Collapsed, the cursor readout is gone, so the location line takes its room.
     if panel.locationLabel and panel.strip then
         panel.locationLabel:ClearAllPoints()
         panel.locationLabel:SetPoint("TOPLEFT", panel.strip, "TOPLEFT", GUTTER + 30, -8)
-        panel.locationLabel:SetPoint("TOPRIGHT", panel.strip, "TOPRIGHT",
-            collapsed and -GUTTER or -68, -8)
+        panel.locationLabel:SetPoint("TOPRIGHT", panel.strip, "TOPRIGHT", -68, -8)
     end
-end
-
-function Browser:ToggleCollapsed()
-    if not ns.db then return end
-    ns.db.browserCollapsed = not ns.db.browserCollapsed
-    self:ApplyLayout()
-    self:UpdateLocation()
-    if not ns.db.browserCollapsed then self:ScheduleRefresh(0) end
 end
 
 function Browser:Show()
     -- Opening the column is an action, not a setting change: whether it
     -- returns with the map stays under the user's control.
+    if self:IsLayoutBlocked() then
+        ns:Print("The location column needs the maximized map or the quest log closed.")
+        self.blockedHidden = true
+        self.panel:Hide()
+        self:ApplyReservation()
+        self:UpdateIcon()
+        return
+    end
     self:UpdateScope()
+    self.blockedHidden = false
     self:ApplyLayout()
     self.panel:Show()
+    self:ApplyReservation()
     self:UpdateIcon()
     self:ScheduleRefresh(0)
 end
@@ -1611,23 +1718,34 @@ end
 function Browser:Hide()
     -- Closing the column closes it; whether it returns with the map stays a
     -- setting the user controls.
-    self:SavePosition()
+    self.blockedHidden = false
     self:HideRowTooltip()
     self.panel:Hide()
+    self:ApplyReservation()
     self:UpdateIcon()
 end
 
 function Browser:AutoShow()
     if ns.db.browserEnabled == false then
+        self.blockedHidden = false
         self.panel:Hide()
+        self:ApplyReservation()
         self:UpdateIcon()
         return
     end
-    local saved = ns.ValidateSavedPosition and ns.ValidateSavedPosition(ns.db.browserPosition)
-    if not saved then self:PlaceDefault() end
+    if self:IsLayoutBlocked() then
+        self.blockedHidden = true
+        self:HideRowTooltip()
+        self.panel:Hide()
+        self:ApplyReservation()
+        self:UpdateIcon()
+        return
+    end
     self:UpdateScope()
+    self.blockedHidden = false
     self:ApplyLayout()
     self.panel:Show()
+    self:ApplyReservation()
     self:UpdateIcon()
     self:ScheduleRefresh(0)
 end
@@ -1651,7 +1769,9 @@ function ns:ToggleBrowser()
         local opened = false
         if C_Map and type(C_Map.OpenWorldMap) == "function" then
             local mapID = GetWorldMapID()
-            if mapID then opened = pcall(C_Map.OpenWorldMap, mapID) end
+            if mapID and pcall(C_Map.OpenWorldMap, mapID) then
+                opened = WorldMapFrame and WorldMapFrame:IsShown() or false
+            end
         end
         if not opened and type(WorldMapFrame.Show) == "function" then
             pcall(WorldMapFrame.Show, WorldMapFrame)
@@ -1685,8 +1805,8 @@ function ns:FocusBrowserFilter(text)
             self:Print("Open the world map to use the location filter.")
             return
         end
-        if ns.db.browserCollapsed then browser:ToggleCollapsed() end
         if not browser.panel:IsShown() then browser:Show() end
+        if not browser.panel:IsShown() then return end
         local filter = browser.panel.filter
         if not filter then return end
         filter:SetText(text or "")
@@ -1856,12 +1976,6 @@ function Browser:Render()
     else
         panel.mapID = nil
         panel.scopeTitle:SetText("ALL ZONES")
-    end
-
-    if ns.db.browserCollapsed then
-        self:HideLines()
-        panel.content:SetHeight(1)
-        return
     end
 
     local query = panel.filter:GetText() or ""

@@ -14,7 +14,7 @@
 | QuestieDB contract and real data | Contract verified against installed source; in-game data spot-checks pending | QuestieDB Forever 1.0.14, contract 4. `RequireContract`, `NpcDB`/`ObjectDB` `Get`/`GetAll`/`GetRaw`/`GetAllIds`, `Enum.npcFlags` (Classic rules), and `Support.Get("ZoneDB").private.areaIdToUiMapId(+Override)` all match the addon's usage. |
 | HandyNotes registration and map/minimap callbacks | Contract verified against installed source; in-game render pending | HandyNotes v1.6.32 (TOC lists interface 16001). `RegisterPluginDB`, `GetNodes2` iterator `(coord, mapID, icon, scale, alpha)`, and `UpdatePluginMap(nil, name)` match. Pins carry the iterator's mapID into `OnEnter`/`OnClick`, so continent-aggregated pins resolve to the correct child map. |
 | TomTom waypoint creation | Contract verified against installed source; in-game click pending | TomTom v4.4.1-release (TOC lists interface 16001). `AddWaypoint(mapID, x, y, opts)` takes 0–1 coordinates with `title`/`crazy`/`from`; `RemoveWaypoint(uid)` backs the new clear action. |
-| Search-window mocked lifecycle | Covered by `tests/search_ui.lua`; actual client still required | Mocked WoW frames cover creation, center anchor, strata/frame level, focus, close and reopen. Real rendering and input behavior remain in-game checks. |
+| Search-window mocked lifecycle | Covered by the search-window section of `tests/ui-smoke.lua` (originally `tests/search_ui.lua`); actual client still required | Mocked WoW frames cover creation, center anchor, strata/frame level, focus, close and reopen. Real rendering and input behavior remain in-game checks. |
 | Search-window layout and input behavior | Not verified in game | UI frames and input scripts are not represented by the pure-Lua test harness beyond the mocked lifecycle above. |
 | Large-dataset performance | Not profiled in game | Search now uses index-time normalized text, cached map names, and precomputed sort keys; enumeration and query latency still need measurement with representative data. |
 | Saved-variable upgrade/reset behavior | Validation and reset covered by automated tests; in-game persistence test required | Corrupted values, clamping, unknown-key preservation, and reset scope are regression-tested. A real client reload cycle is still required. |
@@ -38,12 +38,12 @@
 
 ## Automated checks
 
-Run from the repository root with Lua 5.1:
+Run from the repository root with Lua 5.1. The commands were updated on 2026-11-29: the standalone search and browser test files were folded into `tests/ui-smoke.lua`, and the syntax list now names every TOC module.
 
 ```sh
-luac5.1 -p Core.lua Classification.lua ZoneMap.lua Data.lua Waypoints.lua Search.lua Pins.lua UI.lua Minimap.lua tests/run.lua tests/search_ui.lua
+luac5.1 -p Core.lua Classification.lua ZoneMap.lua Data.lua Travel.lua Waypoints.lua Search.lua Location.lua Browser.lua MapDrag.lua Stitch.lua Pins.lua UI.lua Minimap.lua tests/run.lua tests/ui-smoke.lua
 lua5.1 tests/run.lua
-lua5.1 tests/search_ui.lua
+lua5.1 tests/ui-smoke.lua
 ```
 
 The GitHub Actions workflow also builds and inspects a clean addon ZIP, then uploads it as the `ForeverWayfinder-addon` artifact. PR #3 run 87 completed successfully, including all syntax, test, package-build, and package-content steps. This still does not replace target-client testing.

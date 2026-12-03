@@ -2,10 +2,18 @@
 
 **Baseline:** `main` after the 1.12.0 release (`bf558d4`); original audit at `69ae84f` (tag `v1.3.0`)  
 **Product:** World of Warcraft: Forever addon  
-**Current package version:** 1.13.0  
+**Current working version:** 1.13.1
+
 **TOC interface:** 16001
 
 > Updated for 1.13.0: the code was re-reviewed on 2026-11-29 (travel locations, docked column, right-drag panning, stitched art, CI module list). The in-game measurements quoted below remain from the 1.1.0 and 1.3.0 reviews and have not been re-measured on 1.13.0.
+
+## December 3, 2026 compatibility and code review
+
+- **Verified locally.** The installed `wowf` client reports build 1.60.1.71139 in both `.build.info` and `gx.log`. The TOC validator accepts Interface 16001. The [December 1 Blizzard hotfix notes](https://us.forums.blizzard.com/en/wow/t/wow-forever-hotfixes-december-1-2026/2403040/17) did not identify a map API change.
+- **Verified offline.** The installed [QuestieDB Forever 1.1.10](https://www.curseforge.com/wow/addons/questiedb/files/9979998) matches upstream tag commit `e185058`. It reports contract 5 and accepts Wayfinder's contract 4. With the published TOC data and correction files loaded under Lua 5.1, the index produced 1,529 Alliance and 1,348 Horde pins across 51 maps per faction. Both runs had zero record errors, invalid spawns, or unmapped areas. There were ten unavailable positions for Alliance and nine for Horde. This harness supplies no Blizzard map API, so the 54 world-coordinate travel rows were skipped in both runs.
+- **Corrected in 1.13.1.** Travel conversion now passes world continent IDs. Dungeon pin clicks resolve world instance IDs through QuestieDB and check the resulting map against the client's world instance ID. Some instances lack a usable native map, so they can still have entrance pins without a map-opening action. The packaged ZIP now ships the OpenMap notice, and manual release uploads check out the selected tag.
+- **Still unverified in the client.** The map API contract was checked against extracted build 70938 Lua documentation. Live travel coordinates, dungeon clicks, right-drag panning, sidebar layout, and stitched art still require a check on installed build 71139. The travel table matches the supported entrance and dock rows from the reviewed OpenMap source, whose base positions come from build 70245. Coverage depends on the available source coordinates.
 
 ## Executive assessment
 

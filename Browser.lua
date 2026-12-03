@@ -147,6 +147,9 @@ end
 -- The column's own chrome: a dark leather page with a soft falloff, a printed
 -- double rule, and a branded spine down the map-facing edge.
 function Browser:StyleColumn(panel)
+    local backing = panel:CreateTexture(nil, "BACKGROUND", nil, -1)
+    backing:SetColorTexture(PAGE_BOTTOM[1], PAGE_BOTTOM[2], PAGE_BOTTOM[3], 1)
+    backing:SetAllPoints(panel)
     panel.bands = Journal.Bands(panel, 12, PAGE_TOP)
 
     local spine = Journal.Spine(panel, "LOCATIONS", SPINE_WIDTH)
@@ -227,13 +230,13 @@ function Browser:PlaceDefault()
 end
 
 -- Blizzard's UpdateSpacerFrameAnchoring reserves the quest log's width by
--- moving TitleCanvasSpacerFrame (and with it the map ScrollContainer) left.
--- Re-anchor it with our strip added, keeping Blizzard's vertical offset.
+-- moving TitleCanvasSpacerFrame left. Align the viewport with the column's
+-- actual edge, then let Blizzard recalculate the canvas for the new bounds.
 function Browser:ApplySpacer(reserve)
-    -- A partial reservation (width applied, spacer not, or the reverse) would
-    -- squeeze the map into a frame too narrow for it; leave the overlay in
-    -- place until the full reservation can be applied out of combat.
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then return end
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+        self.dockPending = true
+        return
+    end
     local frame = WorldMapFrame
     local spacer = frame and frame.TitleCanvasSpacerFrame
     if not spacer or type(spacer.SetPoint) ~= "function" then return end
@@ -245,6 +248,20 @@ function Browser:ApplySpacer(reserve)
         y = pointY
     end
     spacer:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -DOCK_RIGHT - questWidth - reserve, y)
+
+    local scroll = frame.ScrollContainer
+    if scroll and type(scroll.SetPoint) == "function" then
+        if reserve > 0 then
+            scroll:SetPoint("RIGHT", self.panel, "LEFT", 0, 0)
+            self.dockedScroll = scroll
+        elseif self.dockedScroll == scroll then
+            scroll:SetPoint("RIGHT", spacer, "RIGHT", 0, 0)
+            self.dockedScroll = nil
+        end
+    end
+    if type(frame.OnFrameSizeChanged) == "function" then
+        frame:OnFrameSizeChanged()
+    end
 end
 
 -- Reserve the column's strip the way SetQuestLogPanelShown reserves the quest
@@ -298,6 +315,12 @@ function Browser:ApplyReservation()
 
     if minimized and type(frame.minimizedWidth) == "number" then
         local extra = questWidth + reserve
+        if reserve > 0 and UIParent then
+            local screenWidth = UIParent:GetWidth()
+            if type(screenWidth) == "number" and screenWidth >= frame.minimizedWidth then
+                extra = math.min(extra, screenWidth - frame.minimizedWidth)
+            end
+        end
         if type(SetUIPanelAttribute) == "function" then
             pcall(SetUIPanelAttribute, frame, "extraWidth", extra)
         end
@@ -315,9 +338,6 @@ function Browser:ApplyReservation()
     end
 
     self:PlaceDefault()
-    if type(frame.UpdateSpacerFrameAnchoring) == "function" then
-        pcall(frame.UpdateSpacerFrameAnchoring, frame)
-    end
     self:ApplySpacer(reserve)
 
     if self.appliedReserve ~= reserve or self.appliedMinimized ~= minimized then
@@ -1091,7 +1111,8 @@ function Browser:UpdateFacets(sections, updateCounts)
         panel.facetBar:SetShown(height > 0)
     end
     if panel.page and panel.facetTop then
-        panel.page:SetPoint("TOPLEFT", CONTENT_LEFT, panel.facetTop - height - SPACE_MD)
+        local gap = height > 0 and SPACE_MD or 0
+        panel.page:SetPoint("TOPLEFT", CONTENT_LEFT, panel.facetTop - height - gap)
     end
 end
 
@@ -1319,7 +1340,6 @@ function ns:CreateBrowserUI()
     -- count. It is empty under ALL, so the default view keeps the full list
     -- height and a group selection buys the finer filter.
     local facetY = chipsY - chipsHeight - SPACE_MD
-    local listY = facetY - SPACE_MD
     local facetBar = CreateFrame("Frame", nil, panel)
     facetBar:SetPoint("TOPLEFT", CONTENT_LEFT, facetY)
     facetBar:SetSize(CONTENT_WIDTH, 0)
@@ -1333,7 +1353,7 @@ function ns:CreateBrowserUI()
     -- List well: an inset page with a gold rule along its top edge. The fill
     -- is opaque so the map art behind the column cannot show through it.
     local page = CreateFrame("Frame", nil, panel)
-    page:SetPoint("TOPLEFT", CONTENT_LEFT, listY)
+    page:SetPoint("TOPLEFT", CONTENT_LEFT, facetY)
     page:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -GUTTER, FOOTER_HEIGHT)
     local pageFill = Journal.Solid(page, PAGE_FILL)
     pageFill:SetAllPoints()

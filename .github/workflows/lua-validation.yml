@@ -33,7 +33,7 @@ jobs:
       - name: Build clean addon package
         run: |
           mkdir -p dist/ForeverWayfinder
-          cp ./*.lua ./*.toc dist/ForeverWayfinder/
+          cp ./*.lua ./*.toc LICENSE dist/ForeverWayfinder/
           cd dist
           zip -r ForeverWayfinder.zip ForeverWayfinder
       - name: Verify package contents
@@ -43,6 +43,7 @@ jobs:
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Search.lua$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Browser.lua$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Location.lua$'
+          unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/LICENSE$'
           if unzip -Z1 dist/ForeverWayfinder.zip | grep -Eq '(^|/)(tests|docs|\.github)/'; then
             echo "Development-only files were included in the addon package."
             exit 1

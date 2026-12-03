@@ -7,7 +7,7 @@ the boat, zeppelin and airship dock table (`MapPlaces.transports`) from OpenMap'
 generated Forever data:
 
 - Source: <https://github.com/openmap-world/openmap>
-- Files: `Data/Forever/Places.lua` (generated from build 1.60.1.70245 tables)
+- File: [OpenMap/Data/Forever/Places.lua](https://github.com/openmap-world/openmap/blob/fa2df50540b31a25c8b4e5ae632e3edc444b2932/OpenMap/Data/Forever/Places.lua) (base tables from build 1.60.1.70245, with some instance metadata from 1.60.1.70888)
 - Retrieved: 2026-11-29
 - Changes: reduced to the fields this addon uses, the "Zepplins" typo fixed in
   one route label, and world-yard positions converted at runtime.

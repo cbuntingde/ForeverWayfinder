@@ -42,7 +42,7 @@ Forever Wayfinder reads its NPC location data from **QuestieDB** at runtime and 
 - [HandyNotes](https://www.curseforge.com/wow/addons/handynotes) (required)
 - [TomTom](https://www.curseforge.com/wow/addons/tomtom) (optional, for waypoints)
 
-Dependency contracts are verified against QuestieDB Forever 1.1.3 (contract 4) on client 1.60.1 build 70399, HandyNotes v1.6.32, and TomTom v4.4.1-release.
+QuestieDB Forever 1.1.10 (contract 5) passed an offline scan with its published database and corrections. It supports Wayfinder's contract 4 requirement. Update QuestieDB through your addon manager and reload the game to pick up its latest data.
 
 ## Installation
 

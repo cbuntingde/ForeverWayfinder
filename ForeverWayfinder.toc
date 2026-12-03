@@ -2,7 +2,7 @@
 ## Title: Forever Wayfinder
 ## Notes: Find vendors, trainers, service NPCs, dungeon and raid entrances, and boat and zeppelin docks on the world map and minimap, with TomTom waypoints.
 ## Author: Chris Bunting
-## Version: 1.13.0
+## Version: 1.13.1
 ## Category: Map & Minimap
 ## SavedVariables: ForeverWayfinderDB
 ## Dependencies: QuestieDB, HandyNotes

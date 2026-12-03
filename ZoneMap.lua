@@ -95,6 +95,7 @@ function ns:BuildZoneMap()
     Apply(base)
     Apply(override)
     self.areaToMap, self.suppressedAreas = areaToMap, suppressedAreas
+    self.instanceToArea = type(zoneData.instanceIdToAreaId) == "table" and zoneData.instanceIdToAreaId or nil
 
     local baseEntries, overrideEntries = 0, 0
     for _ in pairs(base) do baseEntries = baseEntries + 1 end

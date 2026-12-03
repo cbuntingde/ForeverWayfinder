@@ -5,7 +5,7 @@ ns.PLUGIN = "ForeverWayfinder"
 -- from drifting when the version is bumped.
 ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version"))
     or (GetAddOnMetadata and GetAddOnMetadata(ADDON, "Version"))
-    or "1.13.0"
+    or "1.13.1"
 ns.PREFIX = "|cffd4af37Forever Wayfinder|r"
 
 local floor = math.floor

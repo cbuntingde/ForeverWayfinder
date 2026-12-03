@@ -39,6 +39,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
       - name: Build clean addon package
         env:
           TRIGGER: ${{ github.event_name }}
@@ -51,8 +53,12 @@ jobs:
             ref="${INPUT_TAG:?workflow_dispatch requires the 'tag' input}"
           fi
           version="${ref#v}"
+          if ! grep -Fxq "## Version: ${version}" ForeverWayfinder.toc; then
+            echo "Release tag ${ref} does not match the addon TOC version." >&2
+            exit 1
+          fi
           mkdir -p dist/ForeverWayfinder
-          cp ./*.lua ./*.toc dist/ForeverWayfinder/
+          cp ./*.lua ./*.toc LICENSE dist/ForeverWayfinder/
           cd dist
           zip -r "ForeverWayfinder-${version}.zip" ForeverWayfinder
           unzip -Z1 "ForeverWayfinder-${version}.zip" | grep -q '^ForeverWayfinder/ForeverWayfinder.toc$'

@@ -164,6 +164,7 @@ function CreateFont() return newFont() end
 
 UIParent = newFrame("frame")
 UIParent.GetHeight = function() return 1000 end
+UIParent.GetWidth = function() return 1440 end
 Enum = { UIMapType = { World = 1, Continent = 2, Zone = 3, City = 4 } }
 InCombatLockdown = function() return false end
 
@@ -380,6 +381,11 @@ local ok, err = pcall(function()
     mapScroll.SetNormalizedVerticalScroll = function(self, value) self._scrollY = value end
     mapScroll.GetMap = function() return WorldMapFrame end
     WorldMapFrame.ScrollContainer = mapScroll
+    mapScroll:SetPoint("RIGHT", WorldMapFrame.TitleCanvasSpacerFrame, "RIGHT", 0, 0)
+    local viewportAtResize
+    WorldMapFrame.OnFrameSizeChanged = function()
+        viewportAtResize = rawget(mapScroll, "_points").RIGHT.relativeTo
+    end
     C_Map = {
         GetMapInfo = function() return { name = "Elwynn Forest" } end,
         GetBestMapForUnit = function() return 1415 end,
@@ -533,6 +539,8 @@ local ok, err = pcall(function()
     browser:Render()
     check("facet chips built", browser.facetButtons ~= nil and browser.facetButtons.vendor ~= nil)
     check("all group hides the facet tier", sidebar.facetBar:IsShown() == false)
+    check("the list uses the space freed by hidden category filters",
+        rawget(sidebar.page, "_points").TOPLEFT.y == sidebar.facetTop)
 
     chips.services:GetScript("OnClick")()
     browser:Render()
@@ -687,9 +695,21 @@ local ok, err = pcall(function()
         WorldMapFrame._width)
     check("column matches the minimized map height", sidebar:GetHeight() == 506, sidebar:GetHeight())
     spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    local right = rawget(mapScroll, "_points").RIGHT
+    check("minimized viewport ends at the column edge", right.relativeTo == sidebar
+        and right.relativePoint == "LEFT" and right.x == 0)
+    check("canvas recalculates after the viewport is narrowed", viewportAtResize == sidebar)
     check("minimized spacer reserves the column", spacerPoints ~= nil
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+
+    local originalScreenWidth = UIParent.GetWidth
+    UIParent.GetWidth = function() return 960 end
+    browser:ReapplyDock()
+    check("minimized map and column fit a narrower UI", WorldMapFrame._width == 960)
+    check("narrow viewport still ends at the column",
+        rawget(mapScroll, "_points").RIGHT.relativeTo == sidebar)
+    UIParent.GetWidth = originalScreenWidth
 
     -- A minimized map with the quest log has no room for the column: it is
     -- closed and Blizzard's own 702 + 333 layout is left untouched.
@@ -700,6 +720,8 @@ local ok, err = pcall(function()
     check("minimized map with quest log keeps Blizzard's width", WorldMapFrame._width == 1035,
         WorldMapFrame._width)
     spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("hidden column restores Blizzard's viewport anchor",
+        rawget(mapScroll, "_points").RIGHT.relativeTo == WorldMapFrame.TitleCanvasSpacerFrame)
     check("quest-log layout reserves only the quest log", spacerPoints ~= nil
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -336,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
@@ -715,6 +737,8 @@ local ok, err = pcall(function()
     check("maximized map beside the quest log shows the column", sidebar:IsShown() == true)
     check("maximized map keeps its width", WorldMapFrame._width == 1000, WorldMapFrame._width)
     spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
+    check("maximized viewport stops before the column and quest log",
+        rawget(mapScroll, "_points").RIGHT.relativeTo == sidebar and viewportAtResize == sidebar)
     check("spacer reserves both strips", spacerPoints ~= nil
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -716,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
@@ -732,6 +756,8 @@ local ok, err = pcall(function()
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
     browser:Hide()
+    check("closing the column recalculates the restored viewport",
+        viewportAtResize == WorldMapFrame.TitleCanvasSpacerFrame)
     check("closing the column releases its strip", WorldMapFrame._width == 1000,
         WorldMapFrame._width)
     browser:Show()

@@ -197,7 +197,7 @@ function handler:OnEnter(uiMapID, coord)
     if ns.Waypoints:IsAvailable() then
         GameTooltip:AddLine("Right-click to set a waypoint", 0.45, 0.78, 0.45)
     end
-    if ns.FindEntrance and ns.FindEntrance(node) then
+    if ns:GetDungeonMapID(ns.FindEntrance(node)) then
         GameTooltip:AddLine("Left-click to open the dungeon map", 0.55, 0.70, 1.00)
     end
 

@@ -229,15 +229,19 @@ ns.Print = function() end
 InCombatLockdown = nil
 WorldMapFrame = nil
 
-C_Map = { GetMapPosFromWorldPos = function(continentMap)
-    return continentMap, { x = 0.5, y = 0.5 }
+local requestedContinents = {}
+C_Map = { GetMapPosFromWorldPos = function(continentID)
+    requestedContinents[continentID] = true
+    return 1415, { x = 0.5, y = 0.5 }
 end }
 local host = NewIndexHost()
 local added = ns.IndexTravel(host)
 eq("IndexTravel adds all travel places", added, 63)
 eq("IndexTravel counts no skips", host.stat.travelSkipped, 0)
 eq("IndexTravel passes the zone map through", host.added[1].mapID, 1415)
-eq("IndexTravel keeps the instance map", host.added[1].entry.instanceMapID, 33)
+check("IndexTravel uses world continent IDs", requestedContinents[0] and requestedContinents[1]
+    and not requestedContinents[1414] and not requestedContinents[1415])
+eq("IndexTravel keeps the world instance ID", host.added[1].entry.instanceID, 33)
 check("IndexTravel stores a plain-table conversion", host.added[1].x == 50 and host.added[1].y == 50)
 
 C_Map = { GetMapPosFromWorldPos = function()
@@ -257,27 +261,33 @@ local missingHost = NewIndexHost()
 eq("IndexTravel without world lookup adds zone rows", ns.IndexTravel(missingHost), 9)
 eq("IndexTravel without world lookup counts skips", missingHost.stat.travelSkipped, 54)
 
--- Dungeon pins: the entrance entry carries the instance map, and opening it
+-- Dungeon pins: the entrance entry carries the instance ID, and opening it
 -- is refused in combat or when the client has no map for the instance.
 local entranceNode = { entries = { { kind = "npc", id = 1 },
-    { kind = "entrance", id = 900000330, instanceMapID = 33 } } }
-eq("FindEntrance returns the entrance", ns.FindEntrance(entranceNode).instanceMapID, 33)
+    { kind = "entrance", id = 900000330, instanceID = 33 } } }
+local foundEntrance = ns.FindEntrance(entranceNode)
+eq("FindEntrance returns the entrance", foundEntrance and foundEntrance.instanceID, 33)
 eq("FindEntrance ignores ordinary nodes", ns.FindEntrance({ entries = { { kind = "npc", id = 1 } } }), nil)
 
 local openedMap
+ns.instanceToArea = { [33] = 209 }
+ns.areaToMap = { [209] = 310 }
 C_Map = {
-    GetMapInfo = function(mapID) return { mapID = mapID } end,
+    GetWorldPosFromMapPos = function(mapID) return mapID == 310 and 33 or 0 end,
     OpenWorldMap = function(mapID) openedMap = mapID return true end,
 }
-eq("OpenDungeonMap opens the instance", ns:OpenDungeonMap({ instanceMapID = 33 }), true)
-eq("OpenDungeonMap uses the instance map", openedMap, 33)
+eq("OpenDungeonMap opens the instance", ns:OpenDungeonMap({ instanceID = 33 }), true)
+eq("OpenDungeonMap uses the UI map ID", openedMap, 310)
 
 InCombatLockdown = function() return true end
-eq("OpenDungeonMap refuses combat", ns:OpenDungeonMap({ instanceMapID = 33 }), false)
+eq("OpenDungeonMap refuses combat", ns:OpenDungeonMap({ instanceID = 33 }), false)
 InCombatLockdown = nil
 
-C_Map = { GetMapInfo = function() return nil end }
-eq("OpenDungeonMap reports a missing map", ns:OpenDungeonMap({ instanceMapID = 33 }), false)
+openedMap = nil
+ns.areaToMap[209] = 1415
+eq("OpenDungeonMap refuses a map from a different instance", ns:OpenDungeonMap({ instanceID = 33 }), false)
+eq("OpenDungeonMap reports a missing map", ns:OpenDungeonMap({ instanceID = 2959 }), false)
+eq("OpenDungeonMap leaves the map alone in both cases", openedMap, nil)
 
 C_Map = savedMap
 InCombatLockdown = savedCombat

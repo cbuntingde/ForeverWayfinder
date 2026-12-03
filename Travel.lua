@@ -3,16 +3,16 @@ local ADDON, ns = ...
 -- Dungeon and raid entrances plus boat, zeppelin and airship docks. The
 -- coordinates are adapted from OpenMap's generated Forever place tables
 -- (MIT, Copyright (c) 2026 OpenMap contributors); the full notice is in
--- docs/third-party-data.md. Flight masters are not repeated here: the NPC
+-- LICENSE. Flight masters are not repeated here: the NPC
 -- scan already indexes them from QuestieDB.
 
 local INSTANCE_ID_BASE = 900000000
 local TRANSPORT_ID_BASE = 910000000
 
--- Continent index used by the place tables: 0 Eastern Kingdoms, 1 Kalimdor.
-local CONTINENT_MAPS = { [0] = 1415, [1] = 1414 }
+-- World continent IDs used by the place tables and GetMapPosFromWorldPos.
+local WORLD_CONTINENTS = { [0] = true, [1] = true }
 
--- { continent, worldX, worldY, { { instanceMapID, name, isRaid, minLevel, maxLevel }, ... } }
+-- { continent, worldX, worldY, { { instanceID, name, isRaid, minLevel, maxLevel }, ... } }
 -- or { nil, mapX, mapY, { ... }, map = uiMapID } for a spot on a zone map (0..1).
 local INSTANCES = {
     { 0, -231.0, 1571.6, { { 33, "Shadowfang Keep", false, 20, 30 } } },
@@ -111,13 +111,13 @@ local function Percent(value)
     return value * 100
 end
 
-local function MakeEntry(kind, id, name, sub, instanceMapID)
+local function MakeEntry(kind, id, name, sub, instanceID)
     return {
         kind = kind,
         id = id,
         name = name,
         sub = sub,
-        instanceMapID = ns.ClassificationIsPositiveInteger(instanceMapID) and instanceMapID or nil,
+        instanceID = instanceID,
         searchName = ns.ClassificationNormalizeText(name),
         searchSub = ns.ClassificationNormalizeText(sub),
     }
@@ -187,7 +187,7 @@ function ns.TravelSpawns(convert, enabled)
             local row = TRANSPORTS[index]
             local kind, route, continent = row[1], row[2], row[3]
             local mapID, mapX, mapY
-            if CONTINENT_MAPS[continent] then
+            if WORLD_CONTINENTS[continent] then
                 mapID, mapX, mapY = Convert(continent, row[4], row[5])
             end
             local label = TRANSPORT_LABELS[kind] or "Transport"
@@ -213,12 +213,11 @@ function ns:IndexTravel()
     local convert
     if ns.TravelWorldPositionsAvailable() then
         convert = function(continent, worldX, worldY)
-            local continentMap = CONTINENT_MAPS[continent]
-            if not continentMap then return nil end
+            if not WORLD_CONTINENTS[continent] then return nil end
             -- The client's own call sites pass a plain table; CreateVector2D is
             -- not required and may be absent.
             local ok, uiMapID, position = pcall(C_Map.GetMapPosFromWorldPos,
-                continentMap, { x = worldX, y = worldY })
+                continent, { x = worldX, y = worldY })
             if not ok or not ns.ClassificationIsPositiveInteger(uiMapID) then return nil end
             -- The position is a Vector2D; read x/y directly, then GetXY.
             local mapX, mapY
@@ -248,35 +247,39 @@ function ns:IndexTravel()
 end
 
 -- The first dungeon/raid entrance at a node. Entrances are the only travel
--- entries that carry the instance's UI map, which is what left-click opens.
+-- entries that carry a world instance ID.
 function ns.FindEntrance(node)
     if type(node) ~= "table" or type(node.entries) ~= "table" then return nil end
     for index = 1, #node.entries do
         local entry = node.entries[index]
-        if type(entry) == "table" and ns.ClassificationIsPositiveInteger(entry.instanceMapID) then
+        if type(entry) == "table" and ns.ClassificationIsPositiveInteger(entry.instanceID) then
             return entry
         end
     end
     return nil
 end
 
--- Open the instance's own map for a dungeon or raid entrance pin. The map
--- frame is protected, so this is refused in combat rather than risking taint.
+function ns:GetDungeonMapID(entry)
+    local instanceID = type(entry) == "table" and entry.instanceID or nil
+    if not ns.ClassificationIsPositiveInteger(instanceID) then return nil end
+    local areaID = self.instanceToArea and self.instanceToArea[instanceID]
+    local mapID = areaID and self.areaToMap and self.areaToMap[areaID]
+    -- QuestieDB includes compatibility aliases. Check that the client map
+    -- actually belongs to this instance before sending the player there.
+    if mapID and C_Map and type(C_Map.GetWorldPosFromMapPos) == "function" then
+        local ok, worldID = pcall(C_Map.GetWorldPosFromMapPos, mapID, { x = 0.5, y = 0.5 })
+        if ok and worldID == instanceID then return mapID end
+    end
+end
+
 function ns:OpenDungeonMap(entry)
-    local mapID = type(entry) == "table" and entry.instanceMapID or nil
-    if not ns.ClassificationIsPositiveInteger(mapID) then return false end
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
         self:Print("Cannot open the dungeon map during combat.")
         return false
     end
-
-    local info
-    if C_Map and type(C_Map.GetMapInfo) == "function" then
-        local ok, value = pcall(C_Map.GetMapInfo, mapID)
-        if ok then info = value end
-    end
-    if type(info) ~= "table" then
-        self:Print("This dungeon has no map on this client.")
+    local mapID = self:GetDungeonMapID(entry)
+    if not mapID then
+        self:Print("No dungeon map is available for this entrance.")
         return false
     end
 

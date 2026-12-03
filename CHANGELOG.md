@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.1
+
+- Dock the world map viewport at the sidebar edge, recalculate the map after docking, and restore Blizzard's viewport when the column closes. Keep the minimized map within the available UI width and remove the spare gap when category filters are hidden.
+- Verified NPC and mailbox indexing against QuestieDB Forever 1.1.10, including its published corrections.
+- Pass world continent IDs when converting entrance and dock coordinates. Resolve dungeon clicks through QuestieDB's instance-to-area mapping and verify that the destination belongs to the instance.
+- Build manual CurseForge uploads from the selected release tag and include the OpenMap attribution in addon packages.
+
 ## 1.13.0
 
 The traveling cartographer: travel locations, a map-integrated location

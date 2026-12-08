@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.2
+
+- Fixed the blank location list when selecting All. Switching back from a category restores results in both This map and All zones.
+- Updated the sidebar to use the Forever world map's toolbar and button artwork, search box, list scrollbar, and matching edge trim. Group and category filters stay visible above the results.
+- Fixed keyboard waypoint creation so Enter passes the selected location's name to TomTom. Searching or refreshing clears stale selections.
+
 ## 1.13.1
 
 - Dock the world map viewport at the sidebar edge, recalculate the map after docking, and restore Blizzard's viewport when the column closes. Keep the minimized map within the available UI width and remove the spare gap when category filters are hidden.

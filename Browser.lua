@@ -14,22 +14,23 @@ local Journal = ns.Journal
 -- Cartographer's Column: the map sidebar carries its own chrome instead of
 -- reusing the settings dialog, because it is a narrow docked column that has
 -- to read as part of the map rather than as a window floating over it.
-local SPINE_WIDTH = 28
-local GUTTER = 14
-local PANEL_WIDTH = 380
+local GUTTER = 12
+local PANEL_WIDTH = 356
 
 -- Spacing scale on a 4 px base. Every gap in the column comes from this table
 -- so the vertical rhythm survives a change in one block's height.
-local SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG = 4, 8, 12, 16
+local SPACE_SM = 6
 
-local HEADER_HEIGHT = 44
-local STRIP_HEIGHT = 28
-local FILTER_HEIGHT = 28
+local HEADER_HEIGHT = 38
+local STRIP_HEIGHT = 21
+local FILTER_HEIGHT = 20
 local SCOPE_HEIGHT = 24
-local CHIP_HEIGHT = 24
-local CHIP_GAP = 8
+local CHIP_HEIGHT = 20
+local CHIP_GAP = 4
+local GROUP_COLUMNS = 3
 local FACET_COLUMNS = 3
-local NEAR_WIDTH = 84
+local SORT_WIDTH = 112
+local RESULTS_HEADER_HEIGHT = 28
 local FOOTER_HEIGHT = 32
 
 -- The quest log docks just under the frame's top border; the column uses the
@@ -39,33 +40,25 @@ local MAP_TOP_INSET = 25
 -- inset and sits to the left of the quest log when it is shown.
 local DOCK_RIGHT = 3
 local DOCK_BOTTOM = 3
+local SCREEN_BOTTOM_INSET = 8
 local TITLE_CANVAS_SPACER_HEIGHT = 67
 
-local CONTENT_LEFT = SPINE_WIDTH + GUTTER
+local CONTENT_LEFT = GUTTER
 local CONTENT_RIGHT = PANEL_WIDTH - GUTTER
 local CONTENT_WIDTH = CONTENT_RIGHT - CONTENT_LEFT
 
 local SECTION_HEIGHT = 28
 local ZONE_HEIGHT = 22
-local LINE_HEIGHT = 38
+local LINE_HEIGHT = 34
 local MAX_LINES = 420
 local ICON_SIZE = 32
 
--- Rows carry a fixed right-hand column: the distance beside the name and the
--- map coordinates under it. Keeping them out of the text column is what stops
--- a long role from wrapping the coordinates onto a second line.
-local ROW_RIGHT = 72
-local ROW_INDENT = 36
-local LIST_WIDTH = CONTENT_WIDTH - 20
+-- Reserve room beside the name for the distance.
+local ROW_RIGHT = 58
+local ROW_INDENT = 32
+local LIST_WIDTH = CONTENT_WIDTH - 27
 local ROW_TEXT_WIDTH = LIST_WIDTH - ROW_INDENT - ROW_RIGHT
-
--- Page and spine falloffs, top to bottom. The page is opaque so the map art
--- behind the column never bleeds through it.
-local PAGE_TOP = ns.Column.pageTop
-local PAGE_BOTTOM = ns.Column.pageBottom
-local SPINE_TOP = ns.Column.spineTop
-local SPINE_BOTTOM = ns.Column.spineBottom
-local PAGE_FILL = ns.Column.pageFill
+local ROW_DETAIL_WIDTH = LIST_WIDTH - ROW_INDENT - 8
 
 local function GetWorldMapID()
     if WorldMapFrame and type(WorldMapFrame.GetMapID) == "function" then
@@ -129,7 +122,22 @@ local function DesiredHeight()
         height = UIParent and UIParent.GetHeight and UIParent:GetHeight() or 0
     end
     if type(height) ~= "number" or height <= 0 then height = 640 end
-    return math.max(320, height - MAP_TOP_INSET - DOCK_BOTTOM)
+    local available = height - MAP_TOP_INSET - DOCK_BOTTOM
+    -- A maximized map can extend past the screen with some UI scales or map skins.
+    -- Keep the column footer reachable even when the native frame is clipped.
+    if WorldMapFrame and UIParent then
+        local top = WorldMapFrame:GetTop()
+        local scale = WorldMapFrame:GetEffectiveScale()
+        local screenBottom = UIParent:GetBottom()
+        local screenScale = UIParent:GetEffectiveScale()
+        if ns.ClassificationIsFiniteNumber(top) and ns.ClassificationIsFiniteNumber(scale) and scale > 0
+            and ns.ClassificationIsFiniteNumber(screenBottom)
+            and ns.ClassificationIsFiniteNumber(screenScale) and screenScale > 0 then
+            local visible = top - screenBottom * screenScale / scale - MAP_TOP_INSET - SCREEN_BOTTOM_INSET
+            available = math.min(available, visible)
+        end
+    end
+    return math.max(320, available)
 end
 
 local function RaiseTo(region, parent, offset)
@@ -144,27 +152,39 @@ end
 -- Column chrome
 --------------------------------------------------------------------------------------------
 
--- The column's own chrome: a dark leather page with a soft falloff, a printed
--- double rule, and a branded spine down the map-facing edge.
-function Browser:StyleColumn(panel)
-    local backing = panel:CreateTexture(nil, "BACKGROUND", nil, -1)
-    backing:SetColorTexture(PAGE_BOTTOM[1], PAGE_BOTTOM[2], PAGE_BOTTOM[3], 1)
-    backing:SetAllPoints(panel)
-    panel.bands = Journal.Bands(panel, 12, PAGE_TOP)
+local NAV_TILE = [[Interface\HelpFrame\CS_HelpTextures_Tile]]
+local NAV_ART = [[Interface\HelpFrame\CS_HelpTextures]]
 
-    local spine = Journal.Spine(panel, "LOCATIONS", SPINE_WIDTH)
-    panel.spine = spine
-    panel.spineLabel = spine.label
+-- NavBarTemplate and NavButtonTemplate use separate strips of this texture.
+local function NavTile(parent, layer, top, bottom)
+    local texture = parent:CreateTexture(nil, layer)
+    texture:SetTexture(NAV_TILE, "REPEAT", "CLAMP")
+    texture:SetHorizTile(true)
+    texture:SetTexCoord(0, 1, top, bottom)
+    texture:SetAllPoints()
+    return texture
+end
 
-    -- Gutter rule: a second hairline just inside the spine, like the fold of
-    -- a printed sheet.
-    local gutter = Journal.Solid(panel, ns.Colors.goldLine)
-    gutter:SetPoint("TOPLEFT", SPINE_WIDTH + 4, 4)
-    gutter:SetPoint("BOTTOMLEFT", SPINE_WIDTH + 4, -4)
-    gutter:SetWidth(1)
-    gutter:SetAlpha(0.18)
+local function MapToolbarArt(header)
+    NavTile(header, "BACKGROUND", 96 / 512, 130 / 512)
+    NavTile(header, "ARTWORK", 132 / 512, 166 / 512)
+end
 
-    Journal.HairlineRect(panel, 0, ns.Colors.goldLine, 0.85)
+-- Use the matching inner rails. Keep the right rail inside the docking
+-- boundary so the WorldMapFrame's gold outer border remains visible.
+local function AddPanelRail(panel, side, topInset)
+    local rail = panel:CreateTexture(nil, "OVERLAY")
+    rail:SetPoint("TOP" .. side, panel, "TOP" .. side, 0, -topInset)
+    rail:SetPoint("BOTTOM" .. side, panel, "BOTTOM" .. side)
+    local atlas = side == "LEFT" and "!UI-Frame-InnerLeftTile" or "!UI-Frame-InnerRightTile"
+    if Journal.AtlasInfo(atlas) then
+        rail:SetAtlas(atlas, true)
+        rail:SetVertTile(true)
+    else
+        rail:SetColorTexture(0.35, 0.24, 0.13)
+        rail:SetWidth(2)
+    end
+    return rail
 end
 
 --------------------------------------------------------------------------------------------
@@ -545,10 +565,6 @@ function Browser:CreateIcon()
     return icon
 end
 
-function Browser:SkinScrollBar(scroll)
-    Journal.SkinScrollBar(scroll)
-end
-
 -- Font strings wrap by default, and a wrapped row spills into the row below
 -- it. Trim the label to the room the row gives it so every line stays single
 -- line and the right-hand column keeps its place.
@@ -565,30 +581,15 @@ function Browser:CreateLine(index)
     line.background:SetAllPoints()
     line.background:SetAlpha(0)
 
-    -- Two-unit gold bar at the hovered row's edge, the list's only motion cue.
-    line.accent = Journal.Solid(line, ns.Colors.gold)
-    line.accent:SetPoint("TOPLEFT", 0, -6)
-    line.accent:SetPoint("BOTTOMLEFT", 0, 6)
-    line.accent:SetWidth(2)
-    line.accent:Hide()
-
-    -- Icon badge: the category glyph sits in a dark socket, so it reads as a
-    -- token on the ledger rather than a loose picture.
     line.badge = CreateFrame("Frame", nil, line)
     line.badge:SetSize(22, 22)
     line.badge:SetPoint("LEFT", 6, 0)
-    line.badgeFill = Journal.Solid(line.badge, ns.Colors.leatherDark)
-    line.badgeFill:SetAllPoints()
-
     line.icon = line.badge:CreateTexture(nil, "ARTWORK")
     line.icon:SetSize(16, 16)
     line.icon:SetPoint("CENTER")
 
-    -- Serif headings are reserved for section and zone labels; row copy stays
-    -- in the UI face for legibility at this size. The name and the role share
-    -- the left column, the distance and the coordinates share a fixed column
-    -- on the right, so nothing ever wraps into a second line.
-    line.title = Journal.Body(line, 12, "", ns.Colors.parchment, "LEFT")
+    -- Keep the label and distance on the same baseline.
+    line.title = Journal.Body(line, 14, "", ns.Colors.parchment, "LEFT")
     line.title:SetPoint("TOPLEFT", ROW_INDENT, -7)
     line.title:SetPoint("TOPRIGHT", -ROW_RIGHT, -7)
     if line.title.SetWordWrap then line.title:SetWordWrap(false) end
@@ -598,35 +599,22 @@ function Browser:CreateLine(index)
     if line.distance.SetWordWrap then line.distance:SetWordWrap(false) end
     line.distance:Hide()
 
-    line.heading = Journal.Text(line, 12, "", ns.Colors.gold, "LEFT")
+    line.heading = Journal.Body(line, 12, "", ns.Colors.gold, "LEFT")
     line.heading:Hide()
 
-    line.detail = Journal.Body(line, 10, "", ns.Colors.muted, "LEFT")
-    line.detail:SetPoint("TOPLEFT", ROW_INDENT, -23)
-    line.detail:SetPoint("TOPRIGHT", -ROW_RIGHT, -23)
+    line.detail = Journal.Body(line, 12, "", ns.Colors.muted, "LEFT")
+    line.detail:SetPoint("TOPLEFT", ROW_INDENT, -19)
+    line.detail:SetPoint("TOPRIGHT", -8, -19)
     if line.detail.SetWordWrap then line.detail:SetWordWrap(false) end
-
-    line.coords = Journal.Body(line, 10, "", ns.Colors.goldLine, "RIGHT")
-    line.coords:SetPoint("TOPRIGHT", -8, -23)
-    if line.coords.SetWordWrap then line.coords:SetWordWrap(false) end
-    line.coords:Hide()
 
     line.count = Journal.Body(line, 10, "", ns.Colors.goldLine, "RIGHT")
     line.count:SetPoint("RIGHT", -8, 0)
     line.count:Hide()
 
-    line.rule = Journal.Solid(line, ns.Colors.goldLine)
-    line.rule:SetHeight(1)
-    line.rule:SetPoint("BOTTOMLEFT", 6, 0)
-    line.rule:SetPoint("BOTTOMRIGHT", -6, 0)
-    line.rule:Hide()
-
-    -- Collapse marker for a section band. A child button consumes its own
-    -- clicks, so the marker folds a section without also filtering by it.
     line.marker = CreateFrame("Button", nil, line)
     line.marker:SetSize(16, SECTION_HEIGHT - 6)
     line.marker:SetPoint("LEFT", 6, 0)
-    line.marker.mark = Journal.Text(line.marker, 12, "-", ns.Colors.gold, "CENTER")
+    line.marker.mark = Journal.Body(line.marker, 12, "-", ns.Colors.gold, "CENTER")
     line.marker.mark:SetPoint("CENTER", 0, 1)
     line.marker:SetScript("OnEnter", function(self)
         self.mark:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
@@ -643,19 +631,14 @@ function Browser:CreateLine(index)
     line:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     line:SetScript("OnEnter", function(self)
         if self.kind == "row" then
-            self.background:SetAlpha(self.selected and 0.16 or 0.10)
-            self.accent:Show()
-            self.badgeFill:SetColorTexture(0.16, 0.13, 0.08, 1)
+            self.background:SetAlpha(0.47)
             Browser:ShowRowTooltip(self)
         end
     end)
     line:SetScript("OnLeave", function(self)
         if self.kind == "row" then
-            self.background:SetAlpha(self.selected and 0.08 or 0)
-            self.accent:SetShown(self.selected == true)
+            self.background:SetAlpha(self.selected and 0.47 or 0)
         end
-        self.badgeFill:SetColorTexture(ns.Colors.leatherDark[1], ns.Colors.leatherDark[2],
-            ns.Colors.leatherDark[3], 1)
         Browser:HideRowTooltip(self)
     end)
     line:SetScript("OnClick", function(self, button)
@@ -702,7 +685,7 @@ function Browser:ShowRowTooltip(line)
     local row = line.row
     if not row or not row.node or not GameTooltip then return end
     self.tooltipLine = line
-    GameTooltip:SetOwner(line, "ANCHOR_RIGHT")
+    GameTooltip:SetOwner(line, "ANCHOR_LEFT")
     GameTooltip:AddLine(row.name or "Unknown NPC", 1.00, 0.82, 0.00)
     if type(row.sub) == "string" and row.sub ~= "" then
         GameTooltip:AddLine(row.sub, 0.85, 0.85, 0.85)
@@ -734,39 +717,42 @@ function Browser:GetMode()
     return ns.db.browserMode == "all" and "all" or "map"
 end
 
--- Framed container for the scope switch; the segments carry the state.
-function Browser:CreateScopeBar()
-    local bar = CreateFrame("Frame", nil, self.panel)
-    bar:SetSize(CONTENT_WIDTH - NEAR_WIDTH - SPACE_MD, SCOPE_HEIGHT)
-    local fill = Journal.Solid(bar, ns.Colors.leatherDark)
-    fill:SetAllPoints()
-    Journal.HairlineRect(bar, 0, ns.Colors.goldLine, 0.5)
-    self.scopeBar = bar
-    return bar
+local function StyleMapButton(button)
+    button:SetNormalTexture(NavTile(button, "BACKGROUND", 32 / 512, 62 / 512))
+    button:SetPushedTexture(NavTile(button, "BACKGROUND", 64 / 512, 94 / 512))
+
+    local selected = button:CreateTexture(nil, "ARTWORK")
+    selected:SetTexture(NAV_ART)
+    selected:SetTexCoord(1 / 512, 129 / 512, 48 / 128, 82 / 128)
+    selected:SetAllPoints()
+    selected:Hide()
+    button.selectedArt = selected
+
+    local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetTexture(NAV_ART)
+    highlight:SetTexCoord(1 / 512, 129 / 512, 84 / 128, 118 / 128)
+    highlight:SetAllPoints()
+    button:SetHighlightTexture(highlight, "ADD")
 end
 
--- The scope switch is a two-segment control: the active segment carries a
--- gold wash and gold lettering, the inactive one stays muted.
+local function MapButton(parent, width, text)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(width, SCOPE_HEIGHT)
+    button:SetNormalFontObject(GameFontNormalSmall)
+    button:SetHighlightFontObject(GameFontHighlightSmall)
+    button:SetDisabledFontObject(GameFontHighlightSmall)
+    StyleMapButton(button)
+    button:SetText(text)
+    return button
+end
+
 function Browser:CreateScopeButton(text, mode, width)
-    local owner = self
-    local button = CreateFrame("Button", nil, self.scopeBar)
-    button:SetSize(width, SCOPE_HEIGHT - 4)
-    button.label = Journal.Text(button, 11, text, ns.Colors.muted, "CENTER")
-    button.label:SetPoint("CENTER", 0, 1)
-    button.fill = Journal.Solid(button, ns.Colors.gold)
-    button.fill:SetAllPoints()
-    button.fill:SetAlpha(0)
-    button:SetScript("OnEnter", function()
-        if owner:GetMode() ~= mode then
-            button.label:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
-        end
-    end)
-    button:SetScript("OnLeave", function() owner:UpdateScope() end)
+    local button = MapButton(self.scopeBar, width, text)
     button:SetScript("OnClick", function()
-        if owner:GetMode() == mode then return end
         ns.db.browserMode = mode
-        owner:UpdateScope()
-        owner:ScheduleRefresh(0)
+        self.panel.scroll:SetVerticalScroll(0)
+        self:UpdateScope()
+        self:ScheduleRefresh(0)
     end)
     self.scopeButtons = self.scopeButtons or {}
     self.scopeButtons[mode] = button
@@ -774,51 +760,19 @@ function Browser:CreateScopeButton(text, mode, width)
 end
 
 function Browser:UpdateScope()
-    local mode = self:GetMode()
-    for key, button in pairs(self.scopeButtons or {}) do
-        local active = key == mode
-        local color = active and ns.Colors.brightGold or ns.Colors.muted
-        button.label:SetTextColor(color[1], color[2], color[3])
-        button.fill:SetAlpha(active and 0.16 or 0)
+    for mode, button in pairs(self.scopeButtons or {}) do
+        local selected = mode == self:GetMode()
+        button:SetEnabled(not selected)
+        button.selectedArt:SetShown(selected)
     end
-end
-
--- Shared pill for the group chips and the near-me toggle: dark fill inside a
--- gold hairline, inverted to a gold fill with dark lettering while selected.
-function Browser:CreatePill(parent, width, height)
-    local button = CreateFrame("Button", nil, parent)
-    button:SetSize(width, height)
-    button.border = Journal.Solid(button, ns.Colors.goldLine)
-    button.border:SetAllPoints()
-    button.fill = Journal.Solid(button, ns.Colors.leatherDark)
-    button.fill:SetPoint("TOPLEFT", 1, -1)
-    button.fill:SetPoint("BOTTOMRIGHT", -1, 1)
-    button.label = Journal.Body(button, 10, "", nil, "CENTER")
-    button.label:SetPoint("CENTER", 0, 1)
-    button.active = false
-
-    function button:Restyle()
-        local fill = self.active and ns.Colors.gold or ns.Colors.leatherDark
-        self.fill:SetColorTexture(fill[1], fill[2], fill[3], 1)
-        self.border:SetAlpha(self.active and 1 or 0.35)
-        local color = self.active and ns.Colors.leatherDark or ns.Colors.textMuted
-        self.label:SetTextColor(color[1], color[2], color[3])
-    end
-    button:SetScript("OnEnter", function(self)
-        if self.active then return end
-        self.border:SetAlpha(0.9)
-        self.label:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
-    end)
-    button:SetScript("OnLeave", function(self) self:Restyle() end)
-    button:Restyle()
-    return button
 end
 
 function Browser:StyleNearButton()
     local button = self.panel and self.panel.nearButton
     if not button then return end
-    button.active = ns.db and ns.db.browserNearMe == true
-    button:Restyle()
+    local nearest = ns.db.browserNearMe == true
+    button:SetText(nearest and "Nearest first" or "Sort by name")
+    button.selectedArt:SetShown(nearest)
 end
 
 function Browser:GetGroup()
@@ -847,49 +801,28 @@ local function ShortCount(count)
     return tostring(count)
 end
 
--- Category chip: the group name on the left, the live count on the right.
--- Selected chips invert to a gold plate with dark lettering.
+-- Group and category choices share the client's list highlight and text style.
+local function FilterChoice(parent, key, title, isSelected)
+    local button = CreateFrame("Button", nil, parent)
+    StyleMapButton(button)
+    button.key, button.title, button.fullLabel = key, title, title
+    button.count = 0
+    button.titleText = Journal.Body(button, 12, title, ns.Colors.text, "LEFT")
+    button.titleText:SetPoint("LEFT", 5, 0)
+    button.countText = Journal.Body(button, 11, "0", ns.Colors.muted, "RIGHT")
+    button.countText:SetPoint("RIGHT", -4, 0)
+    function button:Restyle()
+        local active = isSelected()
+        self.selectedArt:SetShown(active)
+        local color = active and ns.Colors.brightGold or ns.Colors.text
+        self.titleText:SetTextColor(color[1], color[2], color[3])
+    end
+    return button
+end
+
 function Browser:CreateGroupChip(parent, key, title)
     local owner = self
-    local button = CreateFrame("Button", nil, parent,
-        BackdropTemplateMixin and "BackdropTemplate" or nil)
-    button:SetSize(100, CHIP_HEIGHT)
-    button.key = key
-    button.title = title
-    button.count = 0
-
-    if button.SetBackdrop then
-        button:SetBackdrop({
-            bgFile = ns.MEDIA.white, edgeFile = ns.MEDIA.white, edgeSize = 1,
-            insets = { left = 0, right = 0, top = 0, bottom = 0 },
-        })
-    end
-
-    button.titleText = Journal.Body(button, 11, title, ns.Colors.text, "LEFT")
-    button.titleText:SetPoint("LEFT", 8, 0)
-    button.countText = Journal.Body(button, 11, "0", ns.Colors.goldLine, "RIGHT")
-    button.countText:SetPoint("RIGHT", -8, 0)
-
-    function button:Restyle()
-        local active = self.key == owner:GetGroup()
-        if self.SetBackdropColor then
-            if active then
-                self:SetBackdropColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3], 1)
-            else
-                self:SetBackdropColor(ns.Colors.leatherDark[1], ns.Colors.leatherDark[2],
-                    ns.Colors.leatherDark[3], 1)
-            end
-        end
-        if self.SetBackdropBorderColor then
-            self:SetBackdropBorderColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2],
-                ns.Colors.brightGold[3], active and 1 or 0.45)
-        end
-        local color = active and ns.Colors.leatherDark or ns.Colors.text
-        self.titleText:SetTextColor(color[1], color[2], color[3])
-        local countColor = active and ns.Colors.leatherDark or ns.Colors.goldLine
-        self.countText:SetTextColor(countColor[1], countColor[2], countColor[3])
-    end
-
+    local button = FilterChoice(parent, key, title, function() return key == owner:GetGroup() end)
     button:SetScript("OnEnter", function()
         if key ~= owner:GetGroup() then
             button.titleText:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
@@ -910,6 +843,7 @@ function Browser:CreateGroupChip(parent, key, title)
         ns.db.browserGroup = owner:GetGroup() == key and "all" or key
         -- A category only belongs to the group it was picked from.
         ns.db.browserCategory = nil
+        owner.panel.scroll:SetVerticalScroll(0)
         owner:StyleGroups()
         owner:StyleFacets()
         owner:ScheduleRefresh(0)
@@ -927,87 +861,38 @@ function Browser:StyleGroups()
     end
 end
 
--- The chip grid: the master filter spans the full width on the first row and
--- the groups follow in two columns. The grid is generated from the group
--- table, so a new group appears without touching the layout code.
+-- All groups share the same grid so results stay close to the filters.
 function Browser:LayoutGroupChips(quickBar)
     local order = ns.groupOrder or { "all" }
-    local chipWidth = (CONTENT_WIDTH - CHIP_GAP) / 2
-    local chipRow = CHIP_HEIGHT + CHIP_GAP
-    local buttons, rows = {}, 0
+    local chipWidth = (CONTENT_WIDTH - CHIP_GAP * (GROUP_COLUMNS - 1)) / GROUP_COLUMNS
+    local buttons = {}
 
     for index, key in ipairs(order) do
         local info = ns.groupInfo[key] or {}
-        local button = self:CreateGroupChip(quickBar, key, info.chip or key)
+        local label = (info.chip or key):lower():gsub("^%l", string.upper)
+        local button = self:CreateGroupChip(quickBar, key, label)
+        local column = (index - 1) % GROUP_COLUMNS
+        local row = math.floor((index - 1) / GROUP_COLUMNS)
+        button:SetSize(chipWidth, CHIP_HEIGHT)
+        button:SetPoint("TOPLEFT", column * (chipWidth + CHIP_GAP), -row * (CHIP_HEIGHT + CHIP_GAP))
+        Journal.FitText(button.titleText, button.title, chipWidth - 34)
         buttons[key] = button
-        button:ClearAllPoints()
-        if index == 1 then
-            button:SetSize(CONTENT_WIDTH, CHIP_HEIGHT)
-            button:SetPoint("TOPLEFT", 0, 0)
-            rows = 1
-        else
-            local slot = index - 2
-            local column = slot % 2
-            local rowIndex = math.floor(slot / 2)
-            button:SetSize(chipWidth, CHIP_HEIGHT)
-            button:SetPoint("TOPLEFT", column * (chipWidth + CHIP_GAP), -(1 + rowIndex) * chipRow)
-            rows = math.max(rows, 2 + rowIndex)
-        end
     end
 
     self.groupButtons = buttons
-    self.groupRows = rows
+    local rows = math.ceil(#order / GROUP_COLUMNS)
     local height = rows * CHIP_HEIGHT + math.max(rows - 1, 0) * CHIP_GAP
     quickBar:SetSize(CONTENT_WIDTH, height)
-    return height
 end
 
---- Category chip: the second filter tier under the group chips. Only the
+-- Category chip: the second filter tier under the group chips. Only the
 -- categories of the selected group are shown, so the tier never grows with the
 -- size of the category list.
 function Browser:CreateFacetChip(parent, category)
     local owner = self
     local key = category.key
-    local button = CreateFrame("Button", nil, parent,
-        BackdropTemplateMixin and "BackdropTemplate" or nil)
-    button:SetSize(100, CHIP_HEIGHT)
-    button.key = key
-    button.count = 0
-
-    if button.SetBackdrop then
-        button:SetBackdrop({
-            bgFile = ns.MEDIA.white, edgeFile = ns.MEDIA.white, edgeSize = 1,
-            insets = { left = 0, right = 0, top = 0, bottom = 0 },
-        })
-    end
-
     local short = ns.categoryShort and ns.categoryShort[key] or category.name
-    button.fullLabel = short
-    button.titleText = Journal.Body(button, 9, short, ns.Colors.text, "LEFT")
-    button.titleText:SetPoint("LEFT", 6, 0)
-    if button.titleText.SetWordWrap then button.titleText:SetWordWrap(false) end
-    button.countText = Journal.Body(button, 9, "0", ns.Colors.goldLine, "RIGHT")
-    button.countText:SetPoint("RIGHT", -6, 0)
-
-    function button:Restyle()
-        local active = owner:GetCategory() == self.key
-        if self.SetBackdropColor then
-            if active then
-                self:SetBackdropColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3], 1)
-            else
-                self:SetBackdropColor(ns.Colors.leatherDark[1], ns.Colors.leatherDark[2],
-                    ns.Colors.leatherDark[3], 1)
-            end
-        end
-        if self.SetBackdropBorderColor then
-            self:SetBackdropBorderColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2],
-                ns.Colors.brightGold[3], active and 1 or 0.4)
-        end
-        local color = active and ns.Colors.leatherDark or ns.Colors.text
-        self.titleText:SetTextColor(color[1], color[2], color[3])
-        local countColor = active and ns.Colors.leatherDark or ns.Colors.goldLine
-        self.countText:SetTextColor(countColor[1], countColor[2], countColor[3])
-    end
+    local button = FilterChoice(parent, key, short, function() return key == owner:GetCategory() end)
 
     button:SetScript("OnEnter", function()
         if owner:GetCategory() == key then return end
@@ -1037,6 +922,7 @@ function Browser:CreateFacetChip(parent, category)
         else
             ns.db.browserCategory = key
         end
+        owner.panel.scroll:SetVerticalScroll(0)
         owner:StyleFacets()
         owner:ScheduleRefresh(0)
     end)
@@ -1106,14 +992,12 @@ function Browser:UpdateFacets(sections, updateCounts)
     local rows = math.ceil(#visible / FACET_COLUMNS)
     local height = rows > 0 and (rows * CHIP_HEIGHT + (rows - 1) * CHIP_GAP) or 0
     local panel = self.panel
-    if panel.facetBar then
-        panel.facetBar:SetSize(CONTENT_WIDTH, height)
-        panel.facetBar:SetShown(height > 0)
-    end
-    if panel.page and panel.facetTop then
-        local gap = height > 0 and SPACE_MD or 0
-        panel.page:SetPoint("TOPLEFT", CONTENT_LEFT, panel.facetTop - height - gap)
-    end
+    panel.facetBar:SetHeight(math.max(1, height))
+    panel.facetBar:SetShown(height > 0)
+    -- The category frame is hidden for All. Keep the list attached to the
+    -- permanent group row and reserve only the space the categories occupy.
+    local offset = SPACE_SM + (height > 0 and height + SPACE_SM or 0)
+    panel.page:SetPoint("TOPLEFT", panel.quickBar, "BOTTOMLEFT", 0, -offset)
 end
 
 function Browser:UpdateGroups(sections, meta)
@@ -1146,42 +1030,41 @@ function ns:CreateBrowserUI()
     panel:SetPoint("TOPRIGHT", WorldMapFrame, "TOPRIGHT", -DOCK_RIGHT, -MAP_TOP_INSET)
     RaiseTo(panel, WorldMapFrame, 10)
     panel:EnableMouse(true)
-    browser:StyleColumn(panel)
+    local backing = panel:CreateTexture(nil, "BACKGROUND")
+    backing:SetTexture([[Interface\FrameGeneral\UI-Background-Marble]], "REPEAT", "REPEAT")
+    backing:SetHorizTile(true)
+    backing:SetVertTile(true)
+    backing:SetAllPoints()
+    AddPanelRail(panel, "LEFT", HEADER_HEIGHT)
+    panel.rightRail = AddPanelRail(panel, "RIGHT", 0)
 
     -- Vertical rhythm: every block below is placed from the one above it, so
     -- the column keeps its spacing when a block changes height.
-    local filterY = -(HEADER_HEIGHT + STRIP_HEIGHT + SPACE_MD)
-    local scopeY = filterY - FILTER_HEIGHT - SPACE_MD
-    local chipsY = scopeY - SCOPE_HEIGHT - SPACE_MD
+    local filterY = -(HEADER_HEIGHT + STRIP_HEIGHT + SPACE_SM)
+    local scopeY = filterY - FILTER_HEIGHT - SPACE_SM
 
     -- Header: the browsed scope on the left, the column controls on the right.
     local header = CreateFrame("Frame", nil, panel)
-    header:SetPoint("TOPLEFT", SPINE_WIDTH, 0)
-    header:SetPoint("TOPRIGHT", 0, 0)
+    header:SetPoint("TOPLEFT", 0, 0)
+    header:SetPoint("TOPRIGHT", -3, 0)
     header:SetHeight(HEADER_HEIGHT)
-    local headerFill = Journal.Solid(header, ns.Colors.leatherDark)
-    headerFill:SetAllPoints()
-    headerFill:SetAlpha(1)
-    local headerRule = Journal.Solid(header, ns.Colors.goldLine)
-    headerRule:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
-    headerRule:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
-    headerRule:SetHeight(1)
-    headerRule:SetAlpha(0.85)
+    MapToolbarArt(header)
     panel.header = header
 
-    panel.scopeTitle = Journal.Text(header, 15, "", ns.Colors.gold, "LEFT")
-    panel.scopeTitle:SetPoint("TOPLEFT", GUTTER, -13)
-    panel.scopeTitle:SetPoint("TOPRIGHT", -88, -13)
+    panel.scopeTitle = Journal.Body(header, 15, "", ns.Colors.gold, "LEFT")
+    panel.scopeTitle:SetFontObject(GameFontNormal)
+    panel.scopeTitle:SetPoint("LEFT", GUTTER, 0)
+    panel.scopeTitle:SetPoint("RIGHT", -88, 0)
     if panel.scopeTitle.SetWordWrap then panel.scopeTitle:SetWordWrap(false) end
 
     local close = Journal.CloseButton(header, function() browser:Hide() end)
     browser.closeButton = close
-    close:SetPoint("TOPRIGHT", -10, -11)
+    close:SetPoint("RIGHT", -8, 0)
 
     -- Borderless glyph beside the close button; the header stays uncluttered.
     local settings = CreateFrame("Button", nil, header)
-    settings:SetSize(22, 18)
-    settings.mark = Journal.Text(settings, 10, "SET", ns.Colors.gold)
+    settings:SetSize(50, 22)
+    settings.mark = Journal.Body(settings, 11, "Settings", ns.Colors.gold)
     settings.mark:SetPoint("CENTER", 0, 1)
     settings:SetScript("OnEnter", function(self)
         self.mark:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
@@ -1198,30 +1081,22 @@ function ns:CreateBrowserUI()
     settings:SetScript("OnClick", function()
         if ns.OpenSettings then ns:OpenSettings() end
     end)
-    settings:SetPoint("TOPRIGHT", -60, -12)
+    settings:SetPoint("RIGHT", -32, 0)
     panel.settingsButton = settings
 
     -- Location strip: the player on the left, the cursor over the map art on
     -- the right.
     local strip = CreateFrame("Frame", nil, panel)
-    strip:SetPoint("TOPLEFT", SPINE_WIDTH, -HEADER_HEIGHT)
-    strip:SetPoint("TOPRIGHT", 0, -HEADER_HEIGHT)
+    strip:SetPoint("TOPLEFT", header, "BOTTOMLEFT")
+    strip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT")
     strip:SetHeight(STRIP_HEIGHT)
-    local stripFill = Journal.Solid(strip, ns.Colors.leather)
-    stripFill:SetAllPoints()
-    stripFill:SetAlpha(0.8)
-    local stripRule = Journal.Solid(strip, ns.Colors.goldLine)
-    stripRule:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", 0, 0)
-    stripRule:SetPoint("BOTTOMRIGHT", strip, "BOTTOMRIGHT", 0, 0)
-    stripRule:SetHeight(1)
-    stripRule:SetAlpha(0.4)
     panel.strip = strip
 
-    local youTag = Journal.Text(strip, 10, "YOU", ns.Colors.gold, "LEFT")
+    local youTag = Journal.Body(strip, 10, "You", ns.Colors.gold, "LEFT")
     youTag:SetPoint("TOPLEFT", GUTTER, -9)
     youTag:SetWidth(26)
 
-    local locationLabel = Journal.Body(strip, 11, "locating...", ns.Colors.muted, "LEFT")
+    local locationLabel = Journal.Body(strip, 11, "", ns.Colors.muted, "LEFT")
     locationLabel:SetPoint("TOPLEFT", GUTTER + 30, -8)
     locationLabel:SetPoint("TOPRIGHT", -68, -8)
     locationLabel:SetHeight(12)
@@ -1237,38 +1112,21 @@ function ns:CreateBrowserUI()
     panel.cursorLabel = cursorLabel
     panel.cursorText = ""
 
-    -- Filter box with the client's search glyph inside its leading edge.
-    local filter = Journal.Input(panel, CONTENT_WIDTH, FILTER_HEIGHT)
-    filter:SetPoint("TOPLEFT", CONTENT_LEFT, filterY)
-    local textInset = 8
-    if Journal.AtlasInfo("common-search-magnifyingglass") then
-        local searchIcon = filter:CreateTexture(nil, "ARTWORK")
-        searchIcon:SetAtlas("common-search-magnifyingglass", true)
-        searchIcon:SetSize(14, 14)
-        searchIcon:SetPoint("LEFT", 8, 0)
-        searchIcon:SetAlpha(0.75)
-        textInset = 26
-        filter:SetTextInsets(textInset, 8, 0, 0)
-    end
-    local placeholder = Journal.Body(panel, 11, "Filter by name or category", ns.Colors.textMuted, "LEFT")
-    placeholder:SetPoint("LEFT", filter, "LEFT", textInset, 0)
-    placeholder:SetPoint("RIGHT", filter, "RIGHT", -8, 0)
-    local function UpdatePlaceholder()
-        local empty = (filter:GetText() or "") == ""
-        local focused = type(filter.HasFocus) == "function" and filter:HasFocus()
-        if empty and not focused then placeholder:Show() else placeholder:Hide() end
-    end
-    filter:SetScript("OnTextChanged", function()
-        UpdatePlaceholder()
+    local filter = CreateFrame("EditBox", "ForeverWayfinderBrowserFilter", panel, "SearchBoxTemplate")
+    filter:SetSize(CONTENT_WIDTH - 10, FILTER_HEIGHT)
+    filter:SetPoint("TOPLEFT", CONTENT_LEFT + 5, filterY)
+    filter:SetMaxLetters(80)
+    if filter.Instructions then filter.Instructions:SetText("Find a location") end
+    filter:HookScript("OnTextChanged", function()
+        browser:SetSelection(nil)
+        if panel.scroll then panel.scroll:SetVerticalScroll(0) end
         browser:ScheduleRefresh(0.15)
     end)
-    filter:SetScript("OnEditFocusGained", function() placeholder:Hide() end)
-    filter:SetScript("OnEditFocusLost", UpdatePlaceholder)
     filter:SetScript("OnEnterPressed", function(self)
         local line = browser.selectedLine
         if line and line.row then
             local ok, reason = ns.Waypoints:Set(line.row.mapID, line.row.node.x, line.row.node.y,
-                line.title)
+                line.row.title)
             if not ok then ns:Print(reason) end
         end
         self:ClearFocus()
@@ -1283,32 +1141,54 @@ function ns:CreateBrowserUI()
             browser:MoveSelection(1)
         end
     end)
-    UpdatePlaceholder()
     panel.filter = filter
-    panel.placeholder = placeholder
-    panel.UpdatePlaceholder = UpdatePlaceholder
 
-    -- One row for scope (left) and the near-me toggle (right).
-    local scopeBar = browser:CreateScopeBar()
+    -- The scope switch applies to both search and filters.
+    local scopeBar = CreateFrame("Frame", nil, panel)
+    scopeBar:SetSize(CONTENT_WIDTH, SCOPE_HEIGHT)
+    browser.scopeBar = scopeBar
     scopeBar:SetPoint("TOPLEFT", CONTENT_LEFT, scopeY)
     panel.scopeBar = scopeBar
-    local segmentWidth = (scopeBar:GetWidth() - 4) / 2
-    local scopeMap = browser:CreateScopeButton("THIS MAP", "map", segmentWidth)
-    scopeMap:SetPoint("TOPLEFT", 2, -2)
-    local scopeAll = browser:CreateScopeButton("ALL ZONES", "all", segmentWidth)
-    scopeAll:SetPoint("TOPLEFT", 2 + segmentWidth, -2)
+    local segmentWidth = (CONTENT_WIDTH - CHIP_GAP) / 2
+    local scopeMap = browser:CreateScopeButton("This map", "map", segmentWidth)
+    scopeMap:SetPoint("TOPLEFT")
+    local scopeAll = browser:CreateScopeButton("All zones", "all", segmentWidth)
+    scopeAll:SetPoint("LEFT", scopeMap, "RIGHT", CHIP_GAP, 0)
     browser:UpdateScope()
 
-    local nearButton = browser:CreatePill(panel, NEAR_WIDTH, SCOPE_HEIGHT)
-    nearButton:SetPoint("TOPRIGHT", -GUTTER, scopeY)
-    nearButton.label:SetText("NEAR ME")
+    local quickBar = CreateFrame("Frame", nil, panel)
+    quickBar:SetPoint("TOPLEFT", scopeBar, "BOTTOMLEFT", 0, -SPACE_SM)
+    panel.quickBar = quickBar
+    browser:LayoutGroupChips(quickBar)
+    browser:StyleGroups()
+
+    local facetBar = CreateFrame("Frame", nil, panel)
+    facetBar:SetPoint("TOPLEFT", quickBar, "BOTTOMLEFT", 0, -SPACE_SM)
+    facetBar:SetSize(CONTENT_WIDTH, 1)
+    facetBar:Hide()
+    panel.facetBar = facetBar
+    browser.facetButtons = {}
+    for _, category in ipairs(ns.categoryList or {}) do
+        browser.facetButtons[category.key] = browser:CreateFacetChip(facetBar, category)
+    end
+
+    local page = CreateFrame("Frame", nil, panel)
+    page:SetPoint("TOPLEFT", quickBar, "BOTTOMLEFT", 0, -SPACE_SM)
+    page:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -GUTTER, FOOTER_HEIGHT)
+
+    local inset = CreateFrame("Frame", nil, page, "InsetFrameTemplate")
+    inset:SetPoint("TOPLEFT", 0, -RESULTS_HEADER_HEIGHT + 3)
+    inset:SetPoint("BOTTOMRIGHT")
+
+    local resultsLabel = Journal.Body(page, 12, "Locations", ns.Colors.gold, "LEFT")
+    resultsLabel:SetFontObject(GameFontNormal)
+    resultsLabel:SetPoint("TOPLEFT", 5, -7)
+
+    local nearButton = MapButton(page, SORT_WIDTH, "")
+    nearButton:SetPoint("TOPRIGHT", -6, 0)
     nearButton:SetScript("OnEnter", function(self)
-        if not self.active then
-            self.border:SetAlpha(0.9)
-            self.label:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
-        end
         if GameTooltip then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:AddLine("Sort by distance from you", 1.00, 0.82, 0.00)
             GameTooltip:AddLine("Rows are re-sorted inside each category. Distances cover your current continent.",
                 0.85, 0.85, 0.85)
@@ -1316,75 +1196,45 @@ function ns:CreateBrowserUI()
         end
     end)
     nearButton:SetScript("OnLeave", function(self)
-        self:Restyle()
         if GameTooltip then GameTooltip:Hide() end
     end)
     nearButton:SetScript("OnClick", function()
         ns.db.browserNearMe = not ns.db.browserNearMe
+        panel.scroll:SetVerticalScroll(0)
         browser:StyleNearButton()
         browser:ScheduleRefresh(0)
     end)
     panel.nearButton = nearButton
     browser:StyleNearButton()
 
-    -- Category chips: ALL spans the full width as the master filter, the
-    -- groups follow in a two-column grid, each with the live count on the
-    -- right. The grid is generated from the group table.
-    local quickBar = CreateFrame("Frame", nil, panel)
-    quickBar:SetPoint("TOPLEFT", CONTENT_LEFT, chipsY)
-    panel.quickBar = quickBar
-    local chipsHeight = browser:LayoutGroupChips(quickBar)
-    browser:StyleGroups()
-
-    -- Facet tier: the categories of the selected group, each with its own
-    -- count. It is empty under ALL, so the default view keeps the full list
-    -- height and a group selection buys the finer filter.
-    local facetY = chipsY - chipsHeight - SPACE_MD
-    local facetBar = CreateFrame("Frame", nil, panel)
-    facetBar:SetPoint("TOPLEFT", CONTENT_LEFT, facetY)
-    facetBar:SetSize(CONTENT_WIDTH, 0)
-    panel.facetBar = facetBar
-    panel.facetTop = facetY
-    browser.facetButtons = {}
-    for _, category in ipairs(ns.categoryList or {}) do
-        browser.facetButtons[category.key] = browser:CreateFacetChip(facetBar, category)
-    end
-
-    -- List well: an inset page with a gold rule along its top edge. The fill
-    -- is opaque so the map art behind the column cannot show through it.
-    local page = CreateFrame("Frame", nil, panel)
-    page:SetPoint("TOPLEFT", CONTENT_LEFT, facetY)
-    page:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -GUTTER, FOOTER_HEIGHT)
-    local pageFill = Journal.Solid(page, PAGE_FILL)
-    pageFill:SetAllPoints()
-    local pageRule = Journal.Solid(page, ns.Colors.goldLine)
-    pageRule:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
-    pageRule:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, 0)
-    pageRule:SetHeight(1)
-    pageRule:SetAlpha(0.4)
-
     local scroll = CreateFrame("ScrollFrame", "ForeverWayfinderBrowserScroll", page,
-        "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 4, -6)
-    scroll:SetPoint("BOTTOMRIGHT", -16, 4)
-    browser:SkinScrollBar(scroll)
+        "ScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", 5, -6)
+    scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -22, 6)
+    if scroll.ScrollBar then scroll.ScrollBar:SetHideIfUnscrollable(true) end
     panel.content = CreateFrame("Frame", nil, scroll)
-    panel.content:SetSize(CONTENT_WIDTH - 20, 1)
+    panel.content:SetSize(LIST_WIDTH, 1)
     scroll:SetScrollChild(panel.content)
     panel.lines = {}
     panel.scroll = scroll
     panel.page = page
 
+    local message = Journal.Body(page, 13, "", ns.Colors.parchment, "CENTER")
+    message:SetPoint("TOPLEFT", inset, "TOPLEFT", 24, -25)
+    message:SetPoint("TOPRIGHT", inset, "TOPRIGHT", -24, -25)
+    message:SetWordWrap(true)
+    panel.message = message
+
     local footerRule = Journal.Solid(panel, ns.Colors.goldLine)
-    footerRule:SetPoint("BOTTOMLEFT", SPINE_WIDTH, FOOTER_HEIGHT)
-    footerRule:SetPoint("BOTTOMRIGHT", 0, FOOTER_HEIGHT)
+    footerRule:SetPoint("BOTTOMLEFT", GUTTER, FOOTER_HEIGHT)
+    footerRule:SetPoint("BOTTOMRIGHT", -GUTTER, FOOTER_HEIGHT)
     footerRule:SetHeight(1)
     footerRule:SetAlpha(0.5)
     panel.footerRule = footerRule
 
     panel.status = Journal.Body(panel, 10, "", ns.Colors.goldLine, "LEFT")
     panel.status:SetPoint("BOTTOMLEFT", CONTENT_LEFT, 10)
-    panel.status:SetWidth(CONTENT_WIDTH - 82)
+    panel.status:SetWidth(CONTENT_WIDTH - 126)
     if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
     panel.status:SetHeight(12)
 
@@ -1392,8 +1242,8 @@ function ns:CreateBrowserUI()
     -- the footer never carries a control that does nothing.
     local filterClear = CreateFrame("Button", nil, panel)
     filterClear:SetSize(18, 18)
-    filterClear:SetPoint("BOTTOMRIGHT", -GUTTER - 58, 8)
-    filterClear.mark = Journal.Text(filterClear, 12, "×", ns.Colors.gold, "CENTER")
+    filterClear:SetPoint("BOTTOMRIGHT", -GUTTER - 98, 8)
+    filterClear.mark = Journal.Body(filterClear, 12, "×", ns.Colors.gold, "CENTER")
     filterClear.mark:SetPoint("CENTER", 0, 1)
     filterClear:SetScript("OnEnter", function(self)
         self.mark:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
@@ -1416,9 +1266,9 @@ function ns:CreateBrowserUI()
     panel.filterClearButton = filterClear
 
     local clear = CreateFrame("Button", nil, panel)
-    clear:SetSize(58, 18)
+    clear:SetSize(98, 18)
     clear:SetPoint("BOTTOMRIGHT", -GUTTER, 8)
-    clear.label = Journal.Body(clear, 10, "WAYPOINT", ns.Colors.gold, "RIGHT")
+    clear.label = Journal.Body(clear, 12, "Clear waypoint", ns.Colors.gold, "RIGHT")
     clear.label:SetPoint("RIGHT", 0, 0)
     clear:SetScript("OnEnter", function(self)
         self.label:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
@@ -1696,23 +1546,7 @@ function Browser:ApplyLayout()
     local height = self:GetDockHeight()
     panel:SetWidth(PANEL_WIDTH)
     panel:SetHeight(height)
-    -- The spine fills the column, so both band stacks use the column's height
-    -- rather than waiting for a layout pass.
-    Journal.LayoutBands(panel, panel.bands, PAGE_TOP, PAGE_BOTTOM, height)
-    if panel.spine then
-        Journal.LayoutBands(panel.spine, panel.spine.bands, SPINE_TOP, SPINE_BOTTOM, height)
-    end
-    if panel.placeholder and panel.UpdatePlaceholder then
-        panel.UpdatePlaceholder()
-    end
-    if panel.scopeTitle then
-        panel.scopeTitle:SetFontObject(Journal.Font(15))
-    end
-    if panel.locationLabel and panel.strip then
-        panel.locationLabel:ClearAllPoints()
-        panel.locationLabel:SetPoint("TOPLEFT", panel.strip, "TOPLEFT", GUTTER + 30, -8)
-        panel.locationLabel:SetPoint("TOPRIGHT", panel.strip, "TOPRIGHT", -68, -8)
-    end
+
 end
 
 function Browser:Show()
@@ -1903,7 +1737,6 @@ function Browser:SetSelection(line)
             other.selected = false
             if other.kind == "row" then
                 other.background:SetAlpha(0)
-                other.accent:Hide()
             end
         end
     end
@@ -1911,8 +1744,7 @@ function Browser:SetSelection(line)
     if not line then return end
     line.selected = true
     if line.kind == "row" then
-        line.background:SetAlpha(0.16)
-        line.accent:Show()
+        line.background:SetAlpha(0.47)
     end
     self:ScrollLineIntoView(line)
 end
@@ -1960,10 +1792,13 @@ function Browser:Render()
     local panel = self.panel
     if not panel or not panel:IsShown() then return end
 
+    -- Pooled lines can represent a different location after this render.
+    self:SetSelection(nil)
     self:UpdateLocation()
 
     if ns.blocked then
-        panel.status:SetText("|cffff5555Disabled:|r " .. ns.blocked)
+        panel.message:SetText("Wayfinder is unavailable. " .. ns.blocked)
+        panel.status:SetText("")
         panel.scopeTitle:SetText("")
         self:HideLines()
         panel.content:SetHeight(1)
@@ -1971,7 +1806,8 @@ function Browser:Render()
         return
     end
     if not ns.ready then
-        panel.status:SetText("Index is still loading. Locations appear when indexing completes.")
+        panel.message:SetText("Indexing locations...")
+        panel.status:SetText("")
         panel.scopeTitle:SetText("")
         self:HideLines()
         panel.content:SetHeight(1)
@@ -1986,18 +1822,20 @@ function Browser:Render()
     if mode == "map" then
         mapID = GetWorldMapID()
         panel.mapID = mapID
-        panel.scopeTitle:SetText((GetMapLabel(mapID) or "THIS MAP"):upper())
+        panel.scopeTitle:SetText(GetMapLabel(mapID) or "This map")
         if not mapID then
-            panel.status:SetText("Open the world map to browse its locations.")
+            panel.message:SetText("Choose an area on the world map.")
+            panel.status:SetText("")
             self:HideLines()
             panel.content:SetHeight(1)
             return
         end
     else
         panel.mapID = nil
-        panel.scopeTitle:SetText("ALL ZONES")
+        panel.scopeTitle:SetText("All zones")
     end
 
+    panel.message:SetText("")
     local query = panel.filter:GetText() or ""
     local sections, browseMeta = ns:BrowseEntries({
         maps = mode == "map" and { mapID } or nil,
@@ -2096,10 +1934,9 @@ function Browser:Render()
         line.count:Hide()
         line.detail:Hide()
         line.distance:Hide()
-        line.coords:Hide()
-        line.rule:Hide()
         line.title:Hide()
         line.heading:Hide()
+        line.heading:SetAlpha(1)
         line.marker:Hide()
         line.selected = false
         line:SetPoint("TOPLEFT", 0, -y)
@@ -2112,13 +1949,13 @@ function Browser:Render()
             line:SetHeight(SECTION_HEIGHT)
             line.background:SetColorTexture(ns.Colors.leather[1], ns.Colors.leather[2],
                 ns.Colors.leather[3], 0.55)
-            line.background:SetAlpha(0.55)
-            line.accent:Show()
+            if Journal.AtlasInfo("StoryHeader-BG") then line.background:SetAtlas("StoryHeader-BG") end
+            line.background:SetAlpha(1)
             line.marker:Show()
             line.marker.mark:SetText(self.collapsed[section.key] and "+" or "-")
-            line.heading:SetFontObject(Journal.Font(12))
+            line.heading:SetFontObject(GameFontNormal)
             line.heading:SetPoint("LEFT", 30, 1)
-            line.heading:SetText(section.name:upper())
+            line.heading:SetText(section.name)
             local active = self:GetCategory() == section.key
             line.heading:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2],
                 ns.Colors.brightGold[3])
@@ -2140,23 +1977,22 @@ function Browser:Render()
             line:SetHeight(LINE_HEIGHT)
             line.background:SetColorTexture(ns.Colors.pageHover[1], ns.Colors.pageHover[2],
                 ns.Colors.pageHover[3], 1)
+            if Journal.AtlasInfo("questlog-quest-glow-yellow") then
+                line.background:SetAtlas("questlog-quest-glow-yellow")
+            end
             line.background:SetAlpha(0)
             line.badge:Show()
             FitText(line.title, row.name or "", ROW_TEXT_WIDTH)
             line.title:SetTextColor(ns.Colors.parchment[1], ns.Colors.parchment[2], ns.Colors.parchment[3])
             line.title:Show()
             local sub = type(row.sub) == "string" and row.sub or ""
-            FitText(line.detail, sub, ROW_TEXT_WIDTH)
+            FitText(line.detail, sub, ROW_DETAIL_WIDTH)
             line.detail:Show()
-            line.coords:SetFormattedText("%.1f, %.1f", row.node.x * 100, row.node.y * 100)
-            line.coords:Show()
             local distance = nearMe and ns.Location:FormatDistance(row.distance)
             if distance then
                 line.distance:SetText(distance)
                 line.distance:Show()
             end
-            line.rule:SetAlpha(0.08)
-            line.rule:Show()
             y = y + LINE_HEIGHT
         end
         line:Show()
@@ -2187,39 +2023,20 @@ function Browser:Render()
 
     if total == 0 then
         if query ~= "" then
-            if mode == "all" then
-                panel.status:SetFormattedText("No matches for \"%s\" in any zone.", query)
-            else
-                panel.status:SetFormattedText("No matches for \"%s\" on this map.", query)
-            end
-        elseif category then
-            panel.status:SetText("No locations in that category.")
-        elseif group ~= "all" then
-            local groupName = string.lower((ns.groupInfo[group] and ns.groupInfo[group].short) or group)
-            panel.status:SetFormattedText("No %s %s.", groupName,
-                mode == "all" and "in any zone" or "on this map")
+            panel.message:SetText("No matching locations. Try a different search.")
+        elseif category or group ~= "all" then
+            panel.message:SetText("No locations match this filter.")
         elseif mode == "all" then
-            panel.status:SetText("No indexed locations for the enabled categories.")
+            panel.message:SetText("No locations in the enabled categories.")
         else
-            panel.status:SetText("No indexed locations on this map.")
+            panel.message:SetText("No indexed locations on this map.")
         end
+        panel.status:SetText("")
         return
     end
 
-    local parts = {}
-    -- The header already names the scope, so the footer line only carries the
-    -- active filter, the sort mode and the tally.
-    if category then
-        local categoryInfo = ns.categoryByKey[category]
-        parts[#parts + 1] = ((ns.categoryShort and ns.categoryShort[category])
-            or (categoryInfo and categoryInfo.name) or category) .. " only"
-    elseif group ~= "all" then
-        parts[#parts + 1] = (ns.groupInfo[group] and ns.groupInfo[group].short) or group
-    end
-    if nearMe then parts[#parts + 1] = "near me" end
-    parts[#parts + 1] = ("%d location%s"):format(total, total == 1 and "" or "s")
-    if capped then parts[#parts + 1] = "capped" end
-    if truncated then parts[#parts + 1] = "more" end
+    local parts = { ("%d location%s"):format(total, total == 1 and "" or "s") }
+    if capped or truncated then parts[#parts + 1] = "Refine the search for more" end
     panel.status:SetText(table.concat(parts, " · "))
 end
 

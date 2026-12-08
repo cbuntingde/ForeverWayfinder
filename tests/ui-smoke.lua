@@ -42,6 +42,8 @@ local function newTexture()
         return true
     end
     tex.SetAtlas = function(self, name) self._atlas = name return true end
+    tex.SetShown = function(self, shown) self._shown = shown end
+    tex.Hide = function(self) self._shown = false end
     tex.GetHeight = function(self) return self._height end
     tex.GetTexture = function(self) return self._path end
     tex.SetPoint = function(self, point, a, b, c, d)
@@ -78,13 +80,18 @@ local childProperties = {
     cursorLabel = true, page = true, footerRule = true, status = true, clearButton = true,
     placeholder = true, collapseButton = true, locationLabel = true, content = true,
     lines = true, scroll = true,
-    scopeTitle = true, spine = true, spineLabel = true, header = true, strip = true,
+    bands = true, scopeTitle = true, spine = true, spineLabel = true, header = true, strip = true,
 }
 
 local function newFrame(kind)
     local obj = { _kind = kind, _shown = kind == "fontstring", _text = "", _checked = false,
         _value = 0, _scripts = {}, _hooks = {} }
-    obj.CreateTexture = function() return newTexture() end
+    obj.CreateTexture = function(self)
+        local texture = newTexture()
+        self._textures = rawget(self, "_textures") or {}
+        table.insert(self._textures, texture)
+        return texture
+    end
     obj.CreateFontString = function() return newFrame("fontstring") end
     obj.SetScript = function(self, event, fn) self._scripts[event] = fn end
     obj.GetScript = function(self, event) return self._scripts[event] end
@@ -97,6 +104,7 @@ local function newFrame(kind)
     obj.SetShown = function(self, shown) self._shown = shown end
     obj.IsShown = function(self) return self._shown end
     obj.IsVisible = function(self) return self._shown end
+    obj.Instructions = kind == "EditBox" and newFont() or nil
     obj.GetText = function(self) return self._text end
     obj.SetText = function(self, text) self._text = text end
     obj.SetFormattedText = function(self, format, ...) self._text = string.format(format, ...) end
@@ -154,6 +162,7 @@ end
 function CreateFrame(kind, name, parent, template)
     local frame = newFrame(kind)
     frame._parent = parent
+    frame._template = template
     if TEMPLATES and (template == "SettingsCheckboxTemplate" or template == "UIPanelCloseButton") then
         frame._templateArt = true
     end
@@ -407,15 +416,16 @@ local ok, err = pcall(function()
         sidebarPoints and sidebarPoints.TOPRIGHT and tostring(sidebarPoints.TOPRIGHT.x))
     check("sidebar controls built", sidebar.scopeBar ~= nil and sidebar.filter ~= nil
         and sidebar.nearButton ~= nil and sidebar.page ~= nil)
-    check("sidebar has a spine", sidebar.spine ~= nil and sidebar.spineLabel ~= nil)
     check("sidebar scope title built", sidebar.scopeTitle ~= nil)
-    -- The column's page bands must span the panel: a band without a
-    -- right-hand anchor is zero pixels wide and the map shows through it.
-    local bandPoints = rawget(sidebar.bands[1], "_points")
-    local spinePoints = rawget(sidebar.spine.bands[1], "_points")
-    check("column bands span the panel", bandPoints ~= nil
-        and bandPoints.TOPRIGHT ~= nil and bandPoints.TOPLEFT ~= nil)
-    check("spine bands span the rail", spinePoints ~= nil and spinePoints.TOPRIGHT ~= nil)
+    check("uses the client search field and scroll frame", sidebar.filter._template == "SearchBoxTemplate"
+        and sidebar.scroll._template == "ScrollFrameTemplate")
+    local railPoints = rawget(sidebar.rightRail, "_points")
+    local scrollPoints = rawget(sidebar.scroll, "_points")
+    check("right rail spans the inside edge of the column", railPoints.TOPRIGHT.relativePoint == "TOPRIGHT"
+        and railPoints.BOTTOMRIGHT.relativePoint == "BOTTOMRIGHT")
+    check("scrollbar has clearance inside the list border", scrollPoints.BOTTOMRIGHT.x == -22)
+    check("coordinates sit directly beneath the map toolbar",
+        rawget(sidebar.strip, "_points").TOPLEFT.relativeTo == sidebar.header)
     local chips = browser.groupButtons
     check("six group chips", chips.all ~= nil and chips.services ~= nil
         and chips.travel ~= nil and chips.trainers ~= nil and chips.professions ~= nil
@@ -449,9 +459,16 @@ local ok, err = pcall(function()
     check("map viewport ends before the column", spacerPoints ~= nil
         and spacerPoints.BOTTOMRIGHT ~= nil
         and spacerPoints.BOTTOMRIGHT.relativeTo == WorldMapFrame
-        and spacerPoints.BOTTOMRIGHT.x == -383 and spacerPoints.BOTTOMRIGHT.y == -67,
+        and spacerPoints.BOTTOMRIGHT.x == -359 and spacerPoints.BOTTOMRIGHT.y == -67,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
     check("column matches the maximized map height", sidebar:GetHeight() == 772, sidebar:GetHeight())
+    WorldMapFrame.GetTop = function() return 900 end
+    WorldMapFrame.GetEffectiveScale = function() return 0.8 end
+    UIParent.GetBottom = function() return 100 end
+    UIParent.GetEffectiveScale = function() return 1 end
+    check("sidebar footer stays above the screen edge", browser:GetDockHeight() == 742)
+    WorldMapFrame.GetTop = function() end
+    UIParent.GetBottom = function() end
 
     -- Right-dragging the canvas pans it. The delta math mirrors Blizzard's
     -- left-drag path, so 50 px left and 20 px down at canvas scale 2 move the
@@ -476,7 +493,23 @@ local ok, err = pcall(function()
     check("right click inside the slop does not pan", mapScroll.targetScrollX == clickX)
     browser:Render()
     check("map mode lists rows", ShownLines() == 8, ShownLines())
-    check("map mode names the map", sidebar.scopeTitle._text == "ELWYNN FOREST", sidebar.scopeTitle._text)
+    check("map mode names the map", sidebar.scopeTitle._text == "Elwynn Forest", sidebar.scopeTitle._text)
+
+    local selected = browser:GetRowLines()[1]
+    browser:SetSelection(selected)
+    local savedSet, waypointTitle = ns.Waypoints.Set, nil
+    ns.Waypoints.Set = function(_, _, _, _, title)
+        waypointTitle = title
+        return true
+    end
+    sidebar.filter:GetScript("OnEnterPressed")(sidebar.filter)
+    check("keyboard waypoint uses the location title", type(waypointTitle) == "string"
+        and waypointTitle == selected.row.title)
+    browser:Render()
+    waypointTitle = nil
+    sidebar.filter:GetScript("OnEnterPressed")(sidebar.filter)
+    check("refresh invalidates the pooled selection", waypointTitle == nil)
+    ns.Waypoints.Set = savedSet
 
     -- The chip counts describe locations, not list rows: the smith is listed
     -- under two categories but stands in one place.
@@ -484,24 +517,18 @@ local ok, err = pcall(function()
     check("group chip counts a location once", chips.services.count == 2, chips.services.count)
     check("travel chip counts the flight master", chips.travel.count == 1, chips.travel.count)
 
-    -- The coordinates own a column of their own, so they never wrap into a
-    -- second line behind a long role.
-    local coordsOk, detailOk = true, true
-    for index = 1, #sidebar.lines do
-        local line = sidebar.lines[index]
-        if line:IsShown() and line.kind == "row" then
-            if not line.coords._text:match("^%d+%.%d, %d+%.%d$") then coordsOk = false end
-            if line.detail._text:find("%d+%.%d, %d+%.%d") then detailOk = false end
-        end
+    check("sort control lives above the results", sidebar.nearButton._parent == sidebar.page
+        and sidebar.nearButton._text == "Sort by name")
+    check("group choices fit two visible rows", rawget(chips.trainers, "_points").TOPLEFT.y == -24)
+    for _, line in ipairs(browser:GetRowLines()) do
+        check("location row leaves coordinates to the tooltip", rawget(line, "coords") == nil)
     end
-    check("row coordinates sit on their own line", coordsOk)
-    check("row detail carries no coordinates", detailOk)
 
     browser.scopeButtons.all:GetScript("OnClick")()
     check("scope click switches mode", ns.db.browserMode == "all")
     browser:Render()
     check("all-zones mode adds zone headings", ShownLines() == 15, ShownLines())
-    check("all-zones title", sidebar.scopeTitle._text == "ALL ZONES", sidebar.scopeTitle._text)
+    check("all-zones title", sidebar.scopeTitle._text == "All zones", sidebar.scopeTitle._text)
     check("all-zones chip counts locations", chips.all.count == 4, chips.all.count)
     check("all-zones group chip counts locations", chips.services.count == 3, chips.services.count)
     check("all-zones travel chip counts the flight master", chips.travel.count == 1, chips.travel.count)
@@ -529,7 +556,7 @@ local ok, err = pcall(function()
     check("filter narrows rows", ShownLines() == 3, ShownLines())
     sidebar.filter._text = "zzzz"
     browser:Render()
-    check("empty filter reports no match", sidebar.status._text:find("No matches") ~= nil)
+    check("empty filter reports no match", sidebar.message._text:find("No matching locations") ~= nil)
     sidebar.filter._text = ""
     browser:Render()
 
@@ -539,13 +566,31 @@ local ok, err = pcall(function()
     browser:Render()
     check("facet chips built", browser.facetButtons ~= nil and browser.facetButtons.vendor ~= nil)
     check("all group hides the facet tier", sidebar.facetBar:IsShown() == false)
-    check("the list uses the space freed by hidden category filters",
-        rawget(sidebar.page, "_points").TOPLEFT.y == sidebar.facetTop)
+    check("group buttons live in the sidebar below the scope controls",
+        sidebar.quickBar._parent == sidebar and chips.all._parent == sidebar.quickBar
+        and rawget(sidebar.quickBar, "_points").TOPLEFT.relativeTo == sidebar.scopeBar
+        and chips.all.selectedArt._shown)
+    local function CheckAllLayout(expectedLines)
+        local top = rawget(sidebar.page, "_points").TOPLEFT
+        check("All results anchor to the permanent group row",
+            top.relativeTo == sidebar.quickBar and top.relativePoint == "BOTTOMLEFT"
+            and top.y < 0 and ShownLines() == expectedLines)
+    end
+    CheckAllLayout(8)
+    check("toolbar resolves the exact Blizzard texture path at runtime",
+        sidebar.header._textures[1]:GetTexture() == [[Interface\HelpFrame\CS_HelpTextures_Tile]])
+
+    check("group button has the map button face and selection art",
+        chips.all:GetNormalTexture():GetTexture() == [[Interface\HelpFrame\CS_HelpTextures_Tile]]
+        and chips.all.selectedArt:GetTexture() == [[Interface\HelpFrame\CS_HelpTextures]])
 
     chips.services:GetScript("OnClick")()
     browser:Render()
     check("services group shows its facet chips", browser.facetButtons.vendor:IsShown() == true)
     check("services group hides trainer chips", browser.facetButtons.pet:IsShown() == false)
+    check("results clear the entire visible category tier",
+        rawget(sidebar.page, "_points").TOPLEFT.y < -sidebar.facetBar:GetHeight())
+    check("selected group has a visible state", chips.services.selectedArt._shown and not chips.all.selectedArt._shown)
     check("facet tier becomes visible", sidebar.facetBar:IsShown() == true)
 
     chips.travel:GetScript("OnClick")()
@@ -556,6 +601,8 @@ local ok, err = pcall(function()
     browser:Render()
 
     browser.facetButtons.vendor:GetScript("OnClick")()
+    check("selected category remains visible and highlighted", browser.facetButtons.vendor:IsShown()
+        and browser.facetButtons.vendor.selectedArt._shown)
     check("facet chip sets the category filter", ns.db.browserCategory == "vendor",
         tostring(ns.db.browserCategory))
     browser:Render()
@@ -566,6 +613,20 @@ local ok, err = pcall(function()
     check("cleared facet restores the list", ShownLines() == 6, ShownLines())
     chips.services:GetScript("OnClick")()
     check("chip click returns to all", ns.db.browserGroup == "all")
+    browser:Render()
+
+    chips.services:GetScript("OnClick")()
+    browser:Render()
+    browser.facetButtons.vendor:GetScript("OnClick")()
+    browser:Render()
+    chips.all:GetScript("OnClick")()
+    browser:Render()
+    check("clicking All clears both filters", ns.db.browserGroup == "all" and ns.db.browserCategory == nil)
+    CheckAllLayout(8)
+    browser.scopeButtons.all:GetScript("OnClick")()
+    browser:Render()
+    CheckAllLayout(15)
+    browser.scopeButtons.map:GetScript("OnClick")()
     browser:Render()
 
     -- A category the user switched off is not in the index, so its chip must
@@ -691,7 +752,7 @@ local ok, err = pcall(function()
     WorldMapFrame._width = 702
     WorldMapFrame._layoutHeight = 534
     browser:Show()
-    check("minimized map grows by the column strip", WorldMapFrame._width == 1082,
+    check("minimized map grows by the column strip", WorldMapFrame._width == 1058,
         WorldMapFrame._width)
     check("column matches the minimized map height", sidebar:GetHeight() == 506, sidebar:GetHeight())
     spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
@@ -700,7 +761,7 @@ local ok, err = pcall(function()
         and right.relativePoint == "LEFT" and right.x == 0)
     check("canvas recalculates after the viewport is narrowed", viewportAtResize == sidebar)
     check("minimized spacer reserves the column", spacerPoints ~= nil
-        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -359,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
 
     local originalScreenWidth = UIParent.GetWidth
@@ -740,7 +801,7 @@ local ok, err = pcall(function()
     check("maximized viewport stops before the column and quest log",
         rawget(mapScroll, "_points").RIGHT.relativeTo == sidebar and viewportAtResize == sidebar)
     check("spacer reserves both strips", spacerPoints ~= nil
-        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -716,
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -692,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
     sidebarPoints = rawget(sidebar, "_points")
     check("column sits beside the quest log", sidebarPoints ~= nil
@@ -753,7 +814,7 @@ local ok, err = pcall(function()
     browser:ReapplyDock()
     spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
     check("closing the quest log returns its strip", spacerPoints ~= nil
-        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -383,
+        and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -359,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
     browser:Hide()
     check("closing the column recalculates the restored viewport",

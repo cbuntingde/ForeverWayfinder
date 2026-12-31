@@ -11,9 +11,8 @@ Browser.collapsed = {}
 
 local Journal = ns.Journal
 
--- Cartographer's Column: the map sidebar carries its own chrome instead of
--- reusing the settings dialog, because it is a narrow docked column that has
--- to read as part of the map rather than as a window floating over it.
+-- Cartographer's Column: the map sidebar uses native WorldMapFrame chrome so
+-- it reads as part of the stock map rather than a separate dialog.
 local GUTTER = 12
 local PANEL_WIDTH = 356
 
@@ -21,7 +20,7 @@ local PANEL_WIDTH = 356
 -- so the vertical rhythm survives a change in one block's height.
 local SPACE_SM = 6
 
-local HEADER_HEIGHT = 38
+local HEADER_HEIGHT = 30
 local STRIP_HEIGHT = 21
 local FILTER_HEIGHT = 20
 local SCOPE_HEIGHT = 24
@@ -31,7 +30,7 @@ local GROUP_COLUMNS = 3
 local FACET_COLUMNS = 3
 local SORT_WIDTH = 112
 local RESULTS_HEADER_HEIGHT = 28
-local FOOTER_HEIGHT = 32
+local FOOTER_HEIGHT = 44
 
 -- The quest log docks just under the frame's top border; the column uses the
 -- same inset so it reads as part of the frame rather than a floating window.
@@ -86,8 +85,8 @@ local function GetPlayerZonePosition()
     local hbd = GetHBD()
     if hbd and type(hbd.GetPlayerZonePosition) == "function" then
         local ok, x, y, mapID = pcall(hbd.GetPlayerZonePosition, hbd)
-        if ok and type(mapID) == "number" and ns.ClassificationIsFiniteNumber(x)
-            and ns.ClassificationIsFiniteNumber(y) then
+        if ok and ns.ClassificationIsPositiveInteger(mapID) and ns.ClassificationIsFiniteNumber(x)
+            and ns.ClassificationIsFiniteNumber(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
             return mapID, x, y
         end
     end
@@ -118,10 +117,10 @@ end
 -- the display state changes.
 local function DesiredHeight()
     local height = WorldMapFrame and WorldMapFrame.GetHeight and WorldMapFrame:GetHeight() or 0
-    if type(height) ~= "number" or height <= 0 then
+    if not ns.ClassificationIsFiniteNumber(height) or height <= 0 then
         height = UIParent and UIParent.GetHeight and UIParent:GetHeight() or 0
     end
-    if type(height) ~= "number" or height <= 0 then height = 640 end
+    if not ns.ClassificationIsFiniteNumber(height) or height <= 0 then height = 640 end
     local available = height - MAP_TOP_INSET - DOCK_BOTTOM
     -- A maximized map can extend past the screen with some UI scales or map skins.
     -- Keep the column footer reachable even when the native frame is clipped.
@@ -141,10 +140,11 @@ local function DesiredHeight()
 end
 
 local function RaiseTo(region, parent, offset)
-    region:SetFrameStrata("HIGH")
+    local strata = parent and parent.GetFrameStrata and parent:GetFrameStrata()
+    region:SetFrameStrata(type(strata) == "string" and strata or "MEDIUM")
     if parent and parent.GetFrameLevel then
         local ok, level = pcall(parent.GetFrameLevel, parent)
-        if ok and type(level) == "number" then region:SetFrameLevel(level + offset) end
+        if ok and ns.ClassificationIsFiniteNumber(level) then region:SetFrameLevel(level + offset) end
     end
 end
 
@@ -199,7 +199,7 @@ function Browser:GetQuestLogWidth(frame)
     local quest = frame and frame.QuestLog
     if not quest or type(quest.IsShown) ~= "function" or not quest:IsShown() then return 0 end
     local width = frame.questLogWidth
-    if type(width) ~= "number" then width = 333 end
+    if not ns.ClassificationIsFiniteNumber(width) then width = 333 end
     return width
 end
 
@@ -218,11 +218,11 @@ function Browser:IsMapMinimized(frame)
     if not frame then return false end
     if type(frame.IsMinimized) == "function" then
         local ok, value = pcall(frame.IsMinimized, frame)
-        return ok and value == true
+        return ok and ns.ReadableType(value, "boolean") and value == true
     end
     if type(frame.IsMaximized) == "function" then
         local ok, value = pcall(frame.IsMaximized, frame)
-        return ok and value ~= true
+        return ok and ns.ReadableType(value, "boolean") and value ~= true
     end
     return false
 end
@@ -240,7 +240,19 @@ function Browser:IsLayoutBlocked(frame)
     return self:IsMapMinimized(frame)
 end
 
+-- A single guard for the map child layout lifecycle. Preserve the user's
+-- requested preference immediately, but leave the visible map layout intact
+-- until lockdown ends.
+function Browser:DeferDock()
+    if ns.MapCompatibility:InCombat() then
+        self.dockPending = true
+        return true
+    end
+    return false
+end
+
 function Browser:PlaceDefault()
+    if self:DeferDock() then return end
     local panel = self.panel
     local frame = WorldMapFrame
     if not panel or not frame then return end
@@ -252,36 +264,49 @@ end
 -- Blizzard's UpdateSpacerFrameAnchoring reserves the quest log's width by
 -- moving TitleCanvasSpacerFrame left. Align the viewport with the column's
 -- actual edge, then let Blizzard recalculate the canvas for the new bounds.
-function Browser:ApplySpacer(reserve)
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+function Browser:RunLayout(flag, phase, action)
+    if self[flag] then return true end
+    self[flag] = true
+    local ok, result = pcall(action)
+    self[flag] = false
+    if not ok then
+        self.lastLayoutError = phase .. ": " .. tostring(result)
         self.dockPending = true
-        return
+        self.appliedReserve, self.appliedMinimized = nil, nil
+        return false
     end
+    return result ~= false
+end
+
+function Browser:ApplySpacer(reserve)
+    if self:DeferDock() then return end
     local frame = WorldMapFrame
     local spacer = frame and frame.TitleCanvasSpacerFrame
-    if not spacer or type(spacer.SetPoint) ~= "function" then return end
-    if reserve == nil then reserve = self:GetReserveWidth() end
-    local questWidth = self:GetQuestLogWidth(frame)
-    local y = -TITLE_CANVAS_SPACER_HEIGHT
-    local ok, point, _, _, _, pointY = pcall(spacer.GetPoint, spacer, 2)
-    if ok and (point == "BOTTOMRIGHT" or point == "TOPRIGHT") and type(pointY) == "number" then
-        y = pointY
-    end
-    spacer:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -DOCK_RIGHT - questWidth - reserve, y)
-
-    local scroll = frame.ScrollContainer
-    if scroll and type(scroll.SetPoint) == "function" then
-        if reserve > 0 then
-            scroll:SetPoint("RIGHT", self.panel, "LEFT", 0, 0)
-            self.dockedScroll = scroll
-        elseif self.dockedScroll == scroll then
-            scroll:SetPoint("RIGHT", spacer, "RIGHT", 0, 0)
-            self.dockedScroll = nil
+    return self:RunLayout("applyingSpacer", "spacer", function()
+        if not spacer or type(spacer.SetPoint) ~= "function" then error("Map spacer unavailable") end
+        if reserve == nil then reserve = self:GetReserveWidth() end
+        local questWidth = self:GetQuestLogWidth(frame)
+        local y = -TITLE_CANVAS_SPACER_HEIGHT
+        local ok, point, _, _, _, pointY = pcall(spacer.GetPoint, spacer, 2)
+        if ok and ns.ReadableType(point, "string") and (point == "BOTTOMRIGHT" or point == "TOPRIGHT") and ns.ClassificationIsFiniteNumber(pointY) then
+            y = pointY
         end
-    end
-    if type(frame.OnFrameSizeChanged) == "function" then
-        frame:OnFrameSizeChanged()
-    end
+        spacer:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -DOCK_RIGHT - questWidth - reserve, y)
+
+        local scroll = frame.ScrollContainer
+        if scroll and type(scroll.SetPoint) == "function" then
+            if reserve > 0 then
+                scroll:SetPoint("RIGHT", self.panel, "LEFT", 0, 0)
+                self.dockedScroll = scroll
+            elseif self.dockedScroll == scroll then
+                scroll:SetPoint("RIGHT", spacer, "RIGHT", 0, 0)
+                self.dockedScroll = nil
+            end
+        end
+        if type(frame.OnFrameSizeChanged) == "function" then
+            frame:OnFrameSizeChanged()
+        end
+    end)
 end
 
 -- Reserve the column's strip the way SetQuestLogPanelShown reserves the quest
@@ -291,11 +316,13 @@ end
 -- in the same pass; the height still tracks the frame so it is correct when
 -- the column returns.
 function Browser:SyncDockVisibility()
+    if self:DeferDock() then return end
     local panel = self.panel
     if not panel or not WorldMapFrame then return end
     if self:IsLayoutBlocked() then
         if panel:IsShown() then
             self:HideRowTooltip()
+            panel.filter:ClearFocus()
             panel:Hide()
             self.blockedHidden = true
             self:UpdateIcon()
@@ -313,58 +340,63 @@ end
 -- The panel copies the map frame's inner height, so a maximize, minimize, or
 -- quest-log toggle has to re-run the band layout as well as the reservation.
 function Browser:ReapplyDock()
+    if self:DeferDock() then return end
     if ns.browser ~= self then return end
-    self:SyncDockVisibility()
-    self:ApplyLayout()
-    self:ApplyReservation()
+    if self.reapplyingDock or self.applyingReservation then return end
+    return self:RunLayout("reapplyingDock", "dock", function()
+        self:SyncDockVisibility()
+        self:ApplyLayout()
+        return self:ApplyReservation()
+    end)
 end
 
 function Browser:ApplyReservation()
     local panel = self.panel
     local frame = WorldMapFrame
     if not panel or not frame then return end
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        self.dockPending = true
-        return
-    end
-    self.dockPending = false
+    if self:DeferDock() then return end
+    if self.applyingReservation then return true end
+    return self:RunLayout("applyingReservation", "reservation", function()
 
-    local reserve = self:GetReserveWidth()
-    local questWidth = self:GetQuestLogWidth(frame)
-    local minimized = self:IsMapMinimized(frame)
+        local reserve = self:GetReserveWidth()
+        local questWidth = self:GetQuestLogWidth(frame)
+        local minimized = self:IsMapMinimized(frame)
 
-    if minimized and type(frame.minimizedWidth) == "number" then
-        local extra = questWidth + reserve
-        if reserve > 0 and UIParent then
-            local screenWidth = UIParent:GetWidth()
-            if type(screenWidth) == "number" and screenWidth >= frame.minimizedWidth then
-                extra = math.min(extra, screenWidth - frame.minimizedWidth)
+        if minimized and ns.ClassificationIsFiniteNumber(frame.minimizedWidth) then
+            local extra = questWidth + reserve
+            if reserve > 0 and UIParent then
+                local screenWidth = UIParent:GetWidth()
+                if ns.ClassificationIsFiniteNumber(screenWidth) and screenWidth >= frame.minimizedWidth then
+                    extra = math.min(extra, screenWidth - frame.minimizedWidth)
+                end
+            end
+            if type(SetUIPanelAttribute) == "function" then
+                SetUIPanelAttribute(frame, "extraWidth", extra)
+            end
+            local target = frame.minimizedWidth + extra
+            local width = type(frame.GetWidth) == "function" and frame:GetWidth() or target
+            if not ns.ClassificationIsFiniteNumber(width) or math.abs(width - target) >= 0.5 then
+                if type(frame.SetWidth) == "function" then frame:SetWidth(target) end
+            end
+            if type(UpdateUIPanelPositions) == "function" then UpdateUIPanelPositions(frame) end
+        else
+            -- Maximized: the sidebar lives inside the frame's existing footprint.
+            if type(SetUIPanelAttribute) == "function" then
+                SetUIPanelAttribute(frame, "extraWidth", 0)
             end
         end
-        if type(SetUIPanelAttribute) == "function" then
-            pcall(SetUIPanelAttribute, frame, "extraWidth", extra)
-        end
-        local target = frame.minimizedWidth + extra
-        local width = type(frame.GetWidth) == "function" and frame:GetWidth() or target
-        if type(width) ~= "number" or math.abs(width - target) >= 0.5 then
-            if type(frame.SetWidth) == "function" then frame:SetWidth(target) end
-        end
-        if type(UpdateUIPanelPositions) == "function" then pcall(UpdateUIPanelPositions, frame) end
-    else
-        -- Maximized: the sidebar lives inside the frame's existing footprint.
-        if type(SetUIPanelAttribute) == "function" then
-            pcall(SetUIPanelAttribute, frame, "extraWidth", 0)
-        end
-    end
 
-    self:PlaceDefault()
-    self:ApplySpacer(reserve)
+        self:PlaceDefault()
+        if self:ApplySpacer(reserve) == false then return false end
 
-    if self.appliedReserve ~= reserve or self.appliedMinimized ~= minimized then
-        self.appliedReserve = reserve
-        self.appliedMinimized = minimized
-        self:ScheduleStitchRefresh()
-    end
+        if self.appliedReserve ~= reserve or self.appliedMinimized ~= minimized then
+            self.appliedReserve = reserve
+            self.appliedMinimized = minimized
+            self:ScheduleStitchRefresh()
+        end
+        self.dockPending = false
+        self.lastLayoutError = nil
+    end)
 end
 
 -- The stitched overlay sizes itself from the map canvas, which changes when
@@ -372,9 +404,12 @@ end
 function Browser:ScheduleStitchRefresh()
     if not (ns.Stitch and ns.db and ns.db.stitchWorld) then return end
     if not (C_Timer and C_Timer.After) then return end
-    C_Timer.After(0, function()
+    if self.stitchRefreshPending then return end
+    self.stitchRefreshPending = true
+    C_Timer.After(0.15, function()
+        self.stitchRefreshPending = false
         if ns.browser == self and ns.db and ns.db.stitchWorld and ns.Stitch then
-            ns.Stitch:Clear()
+            ns.Stitch:Invalidate()
             ns.Stitch:Refresh()
         end
     end)
@@ -383,7 +418,8 @@ end
 local function GetMapLabel(mapID)
     if C_Map and type(C_Map.GetMapInfo) == "function" and mapID then
         local ok, info = pcall(C_Map.GetMapInfo, mapID)
-        if ok and type(info) == "table" and type(info.name) == "string" then return info.name end
+        local name = ok and ns.ReadField(info, "name")
+        if ns.ReadableType(name, "string") then return name end
     end
     return nil
 end
@@ -430,6 +466,7 @@ local function FindPinButton()
 end
 
 function Browser:PlaceIcon()
+    if self:DeferDock() then return end
     local icon = self.icon
     if not icon or icon.managed then return end
     local target = FindStackLast() or FindPinButton()
@@ -487,7 +524,7 @@ function Browser:SetupIconScripts(icon)
             if ns.ToggleSearchUI then ns:ToggleSearchUI() end
             return
         end
-        if browser.panel:IsShown() then
+        if ns.db and ns.db.browserEnabled ~= false then
             browser:Hide()
         else
             browser:Show()
@@ -508,7 +545,7 @@ function Browser:SetupIconScripts(icon)
             GameTooltip:AddLine("Indexing NPC data...", 0.70, 0.67, 0.60)
         end
         GameTooltip:AddLine(" ")
-        local action = browser.panel:IsShown() and "Hide locations" or "Browse locations"
+        local action = ns.db and ns.db.browserEnabled ~= false and "Hide locations" or "Show locations"
         GameTooltip:AddDoubleLine("Left Click", action, 0.30, 0.70, 1.00, 1.00, 1.00, 1.00)
         GameTooltip:AddDoubleLine("Right Click", "Search NPCs", 0.30, 0.70, 1.00, 1.00, 1.00, 1.00)
         GameTooltip:Show()
@@ -520,7 +557,7 @@ function Browser:SetupIconScripts(icon)
     -- Sibling addons can join the stack after login. A once-a-second identity
     -- check converges self-anchored icons even when no map-change event fires.
     icon:SetScript("OnUpdate", function(self, delta)
-        if self.managed then return end
+        if self.managed or ns.MapCompatibility:InCombat() then return end
         self.placementElapsed = (self.placementElapsed or 0) + (delta or 0)
         if self.placementElapsed < 1 then return end
         self.placementElapsed = 0
@@ -553,7 +590,7 @@ function Browser:CreateIcon()
         icon.managed = false
     end
     icon:SetSize(ICON_SIZE, ICON_SIZE)
-    icon:SetFrameStrata("HIGH")
+    RaiseTo(icon, WorldMapFrame, 15)
     self:StyleIcon(icon)
     self:SetupIconScripts(icon)
     self.icon = icon
@@ -585,13 +622,13 @@ function Browser:CreateLine(index)
     line.badge:SetSize(22, 22)
     line.badge:SetPoint("LEFT", 6, 0)
     line.icon = line.badge:CreateTexture(nil, "ARTWORK")
-    line.icon:SetSize(16, 16)
+    line.icon:SetSize(20, 20)
     line.icon:SetPoint("CENTER")
 
     -- Keep the label and distance on the same baseline.
-    line.title = Journal.Body(line, 14, "", ns.Colors.parchment, "LEFT")
-    line.title:SetPoint("TOPLEFT", ROW_INDENT, -7)
-    line.title:SetPoint("TOPRIGHT", -ROW_RIGHT, -7)
+    line.title = Journal.Body(line, 13, "", ns.Colors.parchment, "LEFT")
+    line.title:SetPoint("TOPLEFT", ROW_INDENT, -6)
+    line.title:SetPoint("TOPRIGHT", -ROW_RIGHT, -6)
     if line.title.SetWordWrap then line.title:SetWordWrap(false) end
 
     line.distance = Journal.Body(line, 10, "", ns.Colors.brightGold, "RIGHT")
@@ -602,9 +639,9 @@ function Browser:CreateLine(index)
     line.heading = Journal.Body(line, 12, "", ns.Colors.gold, "LEFT")
     line.heading:Hide()
 
-    line.detail = Journal.Body(line, 12, "", ns.Colors.muted, "LEFT")
-    line.detail:SetPoint("TOPLEFT", ROW_INDENT, -19)
-    line.detail:SetPoint("TOPRIGHT", -8, -19)
+    line.detail = Journal.Body(line, 11, "", { 0.72, 0.67, 0.56 }, "LEFT")
+    line.detail:SetPoint("TOPLEFT", ROW_INDENT, -20)
+    line.detail:SetPoint("TOPRIGHT", -8, -20)
     if line.detail.SetWordWrap then line.detail:SetWordWrap(false) end
 
     line.count = Journal.Body(line, 10, "", ns.Colors.goldLine, "RIGHT")
@@ -663,7 +700,7 @@ function Browser:CreateLine(index)
             return
         end
         local row = self.row
-        if not row then return end
+        if not ns.ready or not row or ns:GetNode(row.mapID, row.coord) ~= row.node then return end
         -- Clicking a row is a finished action: return the keyboard to the
         -- bindings instead of leaving it captured by the filter box.
         if Browser.panel and Browser.panel.filter then Browser.panel.filter:ClearFocus() end
@@ -702,7 +739,7 @@ function Browser:ShowRowTooltip(line)
         GameTooltip:AddLine("Distance: " .. distance, 0.75, 0.75, 0.75)
     end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Left-click: set waypoint", 0.65, 0.65, 0.65)
+    GameTooltip:AddLine("Left-click: navigate", 0.65, 0.65, 0.65)
     GameTooltip:AddLine("Right-click: open map", 0.65, 0.65, 0.65)
     GameTooltip:Show()
 end
@@ -721,18 +758,46 @@ local function StyleMapButton(button)
     button:SetNormalTexture(NavTile(button, "BACKGROUND", 32 / 512, 62 / 512))
     button:SetPushedTexture(NavTile(button, "BACKGROUND", 64 / 512, 94 / 512))
 
+    -- Re-tint the native bevel selection/highlight art from dull red-brown
+    -- to warm antique gold so active buttons match the WoW Forever map frame.
     local selected = button:CreateTexture(nil, "ARTWORK")
     selected:SetTexture(NAV_ART)
     selected:SetTexCoord(1 / 512, 129 / 512, 48 / 128, 82 / 128)
     selected:SetAllPoints()
+    if selected.SetDesaturated then selected:SetDesaturated(true) end
+    if selected.SetVertexColor then selected:SetVertexColor(1.00, 0.78, 0.24, 0.90) end
     selected:Hide()
     button.selectedArt = selected
+
+    local selectedGlow = button:CreateTexture(nil, "ARTWORK", nil, 1)
+    selectedGlow:SetColorTexture(0.95, 0.72, 0.20, 0.14)
+    selectedGlow:SetPoint("TOPLEFT", 1, -1)
+    selectedGlow:SetPoint("BOTTOMRIGHT", -1, 1)
+    selectedGlow:Hide()
+    button.selectedGlow = selectedGlow
 
     local highlight = button:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture(NAV_ART)
     highlight:SetTexCoord(1 / 512, 129 / 512, 84 / 128, 118 / 128)
     highlight:SetAllPoints()
+    if highlight.SetDesaturated then highlight:SetDesaturated(true) end
+    if highlight.SetVertexColor then highlight:SetVertexColor(1.00, 0.84, 0.35, 0.75) end
     button:SetHighlightTexture(highlight, "ADD")
+end
+
+local function SetMapButtonActive(button, active)
+    button.selectedArt:SetShown(active)
+    if button.selectedGlow then button.selectedGlow:SetShown(active) end
+    if button.GetFontString then
+        local fs = button:GetFontString()
+        if fs and fs.SetTextColor then
+            if active then
+                fs:SetTextColor(1.00, 0.86, 0.28)
+            else
+                fs:SetTextColor(0.90, 0.85, 0.74)
+            end
+        end
+    end
 end
 
 local function MapButton(parent, width, text)
@@ -763,7 +828,7 @@ function Browser:UpdateScope()
     for mode, button in pairs(self.scopeButtons or {}) do
         local selected = mode == self:GetMode()
         button:SetEnabled(not selected)
-        button.selectedArt:SetShown(selected)
+        SetMapButtonActive(button, selected)
     end
 end
 
@@ -772,7 +837,7 @@ function Browser:StyleNearButton()
     if not button then return end
     local nearest = ns.db.browserNearMe == true
     button:SetText(nearest and "Nearest first" or "Sort by name")
-    button.selectedArt:SetShown(nearest)
+    SetMapButtonActive(button, nearest)
 end
 
 function Browser:GetGroup()
@@ -801,21 +866,28 @@ local function ShortCount(count)
     return tostring(count)
 end
 
--- Group and category choices share the client's list highlight and text style.
+-- Group and category choices share the client's beveled map button art with
+-- warm antique-gold selection states matching the WoW Forever map frame.
 local function FilterChoice(parent, key, title, isSelected)
     local button = CreateFrame("Button", nil, parent)
     StyleMapButton(button)
     button.key, button.title, button.fullLabel = key, title, title
     button.count = 0
-    button.titleText = Journal.Body(button, 12, title, ns.Colors.text, "LEFT")
-    button.titleText:SetPoint("LEFT", 5, 0)
-    button.countText = Journal.Body(button, 11, "0", ns.Colors.muted, "RIGHT")
-    button.countText:SetPoint("RIGHT", -4, 0)
+    button.titleText = Journal.Body(button, 11, title, { 0.90, 0.85, 0.74 }, "LEFT")
+    button.titleText:SetPoint("LEFT", 6, 0)
+    button.countText = Journal.Body(button, 10, "0", { 0.68, 0.60, 0.44 }, "RIGHT")
+    button.countText:SetPoint("RIGHT", -5, 0)
     function button:Restyle()
         local active = isSelected()
         self.selectedArt:SetShown(active)
-        local color = active and ns.Colors.brightGold or ns.Colors.text
-        self.titleText:SetTextColor(color[1], color[2], color[3])
+        if self.selectedGlow then self.selectedGlow:SetShown(active) end
+        if active then
+            self.titleText:SetTextColor(1.00, 0.86, 0.28)
+            self.countText:SetTextColor(0.96, 0.80, 0.34)
+        else
+            self.titleText:SetTextColor(0.90, 0.85, 0.74)
+            self.countText:SetTextColor(0.68, 0.60, 0.44)
+        end
     end
     return button
 end
@@ -1013,9 +1085,9 @@ function Browser:UpdateGroups(sections, meta)
     self:StyleNearButton()
 end
 
-function ns:CreateBrowserUI()
+local function BuildBrowserUI(self)
     if self.browser and self.browser.panel then return self.browser end
-    if not WorldMapFrame then return nil end
+    if not WorldMapFrame or ns.MapCompatibility:InCombat() then return nil end
 
     local browser = Browser
     self.browser = browser
@@ -1049,25 +1121,29 @@ function ns:CreateBrowserUI()
     header:SetPoint("TOPRIGHT", -3, 0)
     header:SetHeight(HEADER_HEIGHT)
     MapToolbarArt(header)
+    local headerRule = Journal.Solid(header, { 0.65, 0.50, 0.25, 0.65 }, "OVERLAY")
+    headerRule:SetPoint("BOTTOMLEFT", 0, 0)
+    headerRule:SetPoint("BOTTOMRIGHT", 0, 0)
+    headerRule:SetHeight(1)
     panel.header = header
 
-    panel.scopeTitle = Journal.Body(header, 15, "", ns.Colors.gold, "LEFT")
+    panel.scopeTitle = Journal.Body(header, 15, "", ns.Colors.brightGold, "LEFT")
     panel.scopeTitle:SetFontObject(GameFontNormal)
+    panel.scopeTitle:SetTextColor(1.00, 0.82, 0.00)
     panel.scopeTitle:SetPoint("LEFT", GUTTER, 0)
     panel.scopeTitle:SetPoint("RIGHT", -88, 0)
     if panel.scopeTitle.SetWordWrap then panel.scopeTitle:SetWordWrap(false) end
 
-    local close = Journal.CloseButton(header, function() browser:Hide() end)
+    local close = CreateFrame("Button", nil, header, "UIPanelCloseButton")
+    close:SetSize(28, 28)
+    close:SetScript("OnClick", function() browser:Hide() end)
     browser.closeButton = close
-    close:SetPoint("RIGHT", -8, 0)
+    close:SetPoint("RIGHT", -2, 0)
 
-    -- Borderless glyph beside the close button; the header stays uncluttered.
-    local settings = CreateFrame("Button", nil, header)
-    settings:SetSize(50, 22)
-    settings.mark = Journal.Body(settings, 11, "Settings", ns.Colors.gold)
-    settings.mark:SetPoint("CENTER", 0, 1)
+    -- Use the same map toolbar control as the scope and sort buttons.
+    local settings = MapButton(header, 52, "Settings")
+    settings:SetHeight(22)
     settings:SetScript("OnEnter", function(self)
-        self.mark:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:AddLine("Wayfinder settings", 1.00, 0.82, 0.00)
@@ -1075,13 +1151,12 @@ function ns:CreateBrowserUI()
         end
     end)
     settings:SetScript("OnLeave", function(self)
-        self.mark:SetTextColor(ns.Colors.gold[1], ns.Colors.gold[2], ns.Colors.gold[3])
         if GameTooltip then GameTooltip:Hide() end
     end)
     settings:SetScript("OnClick", function()
         if ns.OpenSettings then ns:OpenSettings() end
     end)
-    settings:SetPoint("RIGHT", -32, 0)
+    settings:SetPoint("RIGHT", close, "LEFT", -2, 0)
     panel.settingsButton = settings
 
     -- Location strip: the player on the left, the cursor over the map art on
@@ -1090,15 +1165,21 @@ function ns:CreateBrowserUI()
     strip:SetPoint("TOPLEFT", header, "BOTTOMLEFT")
     strip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT")
     strip:SetHeight(STRIP_HEIGHT)
+    local stripBg = Journal.Solid(strip, { 0.04, 0.03, 0.02, 0.40 }, "BACKGROUND")
+    stripBg:SetAllPoints()
+    local stripRule = Journal.Solid(strip, { 0.60, 0.46, 0.24, 0.35 }, "OVERLAY")
+    stripRule:SetPoint("BOTTOMLEFT", 0, 0)
+    stripRule:SetPoint("BOTTOMRIGHT", 0, 0)
+    stripRule:SetHeight(1)
     panel.strip = strip
 
-    local youTag = Journal.Body(strip, 10, "You", ns.Colors.gold, "LEFT")
-    youTag:SetPoint("TOPLEFT", GUTTER, -9)
+    local youTag = Journal.Body(strip, 10, "You", { 1.00, 0.82, 0.00 }, "LEFT")
+    youTag:SetPoint("LEFT", GUTTER, 0)
     youTag:SetWidth(26)
 
-    local locationLabel = Journal.Body(strip, 11, "", ns.Colors.muted, "LEFT")
-    locationLabel:SetPoint("TOPLEFT", GUTTER + 30, -8)
-    locationLabel:SetPoint("TOPRIGHT", -68, -8)
+    local locationLabel = Journal.Body(strip, 11, "", { 0.86, 0.81, 0.70 }, "LEFT")
+    locationLabel:SetPoint("LEFT", GUTTER + 30, 0)
+    locationLabel:SetPoint("RIGHT", -68, 0)
     locationLabel:SetHeight(12)
     if locationLabel.SetWordWrap then locationLabel:SetWordWrap(false) end
     panel.locationLabel = locationLabel
@@ -1106,7 +1187,7 @@ function ns:CreateBrowserUI()
     -- Cursor position over the map art, right-aligned in the strip. It shares
     -- the "Panel coordinates" opt-out with the player coordinates.
     local cursorLabel = Journal.Body(strip, 10, "", ns.Colors.goldLine, "RIGHT")
-    cursorLabel:SetPoint("TOPRIGHT", -GUTTER, -9)
+    cursorLabel:SetPoint("RIGHT", -GUTTER, 0)
     if cursorLabel.SetWordWrap then cursorLabel:SetWordWrap(false) end
     cursorLabel:Hide()
     panel.cursorLabel = cursorLabel
@@ -1124,7 +1205,7 @@ function ns:CreateBrowserUI()
     end)
     filter:SetScript("OnEnterPressed", function(self)
         local line = browser.selectedLine
-        if line and line.row then
+        if ns.ready and line and line.row and ns:GetNode(line.row.mapID, line.row.coord) == line.row.node then
             local ok, reason = ns.Waypoints:Set(line.row.mapID, line.row.node.x, line.row.node.y,
                 line.row.title)
             if not ok then ns:Print(reason) end
@@ -1211,7 +1292,13 @@ function ns:CreateBrowserUI()
         "ScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", 5, -6)
     scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -22, 6)
-    if scroll.ScrollBar then scroll.ScrollBar:SetHideIfUnscrollable(true) end
+    if scroll.ScrollBar then
+        scroll.ScrollBar:SetHideIfUnscrollable(true)
+        local thumb = scroll.ScrollBar.ThumbTexture
+        if thumb and thumb.SetVertexColor then
+            thumb:SetVertexColor(0.86, 0.72, 0.42, 0.85)
+        end
+    end
     panel.content = CreateFrame("Frame", nil, scroll)
     panel.content:SetSize(LIST_WIDTH, 1)
     scroll:SetScrollChild(panel.content)
@@ -1225,16 +1312,18 @@ function ns:CreateBrowserUI()
     message:SetWordWrap(true)
     panel.message = message
 
-    local footerRule = Journal.Solid(panel, ns.Colors.goldLine)
-    footerRule:SetPoint("BOTTOMLEFT", GUTTER, FOOTER_HEIGHT)
-    footerRule:SetPoint("BOTTOMRIGHT", -GUTTER, FOOTER_HEIGHT)
+    local footerBg = Journal.Solid(panel, { 0.04, 0.03, 0.02, 0.50 }, "BACKGROUND")
+    footerBg:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 0, FOOTER_HEIGHT)
+    footerBg:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -3, 0)
+    local footerRule = Journal.Solid(panel, { 0.65, 0.50, 0.25, 0.65 })
+    footerRule:SetPoint("BOTTOMLEFT", 0, FOOTER_HEIGHT)
+    footerRule:SetPoint("BOTTOMRIGHT", -3, FOOTER_HEIGHT)
     footerRule:SetHeight(1)
-    footerRule:SetAlpha(0.5)
     panel.footerRule = footerRule
 
     panel.status = Journal.Body(panel, 10, "", ns.Colors.goldLine, "LEFT")
-    panel.status:SetPoint("BOTTOMLEFT", CONTENT_LEFT, 10)
-    panel.status:SetWidth(CONTENT_WIDTH - 126)
+    panel.status:SetPoint("BOTTOMLEFT", CONTENT_LEFT, 26)
+    panel.status:SetWidth(CONTENT_WIDTH - 30)
     if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
     panel.status:SetHeight(12)
 
@@ -1242,7 +1331,7 @@ function ns:CreateBrowserUI()
     -- the footer never carries a control that does nothing.
     local filterClear = CreateFrame("Button", nil, panel)
     filterClear:SetSize(18, 18)
-    filterClear:SetPoint("BOTTOMRIGHT", -GUTTER - 98, 8)
+    filterClear:SetPoint("BOTTOMRIGHT", -GUTTER, 23)
     filterClear.mark = Journal.Body(filterClear, 12, "×", ns.Colors.gold, "CENTER")
     filterClear.mark:SetPoint("CENTER", 0, 1)
     filterClear:SetScript("OnEnter", function(self)
@@ -1265,16 +1354,22 @@ function ns:CreateBrowserUI()
     filterClear:Hide()
     panel.filterClearButton = filterClear
 
+    local navigation = Journal.Body(panel, 11, "", ns.Colors.muted, "LEFT")
+    navigation:SetPoint("BOTTOMLEFT", CONTENT_LEFT, 9)
+    navigation:SetWidth(CONTENT_WIDTH - 126)
+    navigation:SetWordWrap(false)
+    panel.navigation = navigation
+
     local clear = CreateFrame("Button", nil, panel)
     clear:SetSize(98, 18)
     clear:SetPoint("BOTTOMRIGHT", -GUTTER, 8)
-    clear.label = Journal.Body(clear, 12, "Clear waypoint", ns.Colors.gold, "RIGHT")
+    clear.label = Journal.Body(clear, 12, "Clear route", ns.Colors.gold, "RIGHT")
     clear.label:SetPoint("RIGHT", 0, 0)
     clear:SetScript("OnEnter", function(self)
         self.label:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2], ns.Colors.brightGold[3])
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:AddLine("Clear the last waypoint", 1.00, 0.82, 0.00)
+            GameTooltip:AddLine("Clear Wayfinder navigation", 1.00, 0.82, 0.00)
             GameTooltip:Show()
         end
     end)
@@ -1284,7 +1379,7 @@ function ns:CreateBrowserUI()
     end)
     clear:SetScript("OnClick", function()
         local ok, reason = ns.Waypoints:ClearLast()
-        ns:Print(ok and "Waypoint cleared." or reason)
+        ns:Print(ok and "Navigation cleared." or reason)
     end)
     panel.clearButton = clear
 
@@ -1296,10 +1391,12 @@ function ns:CreateBrowserUI()
     -- poll only runs while the panel is visible and catches the gaps.
     local elapsed, locationElapsed = 0, 0
     panel:SetScript("OnUpdate", function(self, delta)
+        if ns.MapCompatibility:InCombat() then return end
         locationElapsed = locationElapsed + delta
         if locationElapsed >= 1 then
             locationElapsed = 0
             browser:UpdateLocation()
+            browser:UpdateNavigation()
         end
         elapsed = elapsed + delta
         if elapsed < 0.25 then return end
@@ -1314,7 +1411,9 @@ function ns:CreateBrowserUI()
     panel:RegisterEvent("ZONE_CHANGED")
     panel:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     panel:RegisterEvent("PLAYER_ENTERING_WORLD")
-    panel:SetScript("OnEvent", function() browser:UpdateLocation() end)
+    panel:SetScript("OnEvent", function()
+        if not ns.MapCompatibility:InCombat() then browser:UpdateLocation() end
+    end)
 
     if WorldMapFrame.HookScript then
         WorldMapFrame:HookScript("OnShow", function()
@@ -1358,7 +1457,7 @@ function ns:CreateBrowserUI()
         end
         if type(WorldMapFrame.UpdateSpacerFrameAnchoring) == "function" then
             pcall(hooksecurefunc, WorldMapFrame, "UpdateSpacerFrameAnchoring", function()
-                if ns.browser == browser then browser:ApplySpacer() end
+                if ns.browser == browser and not browser.applyingReservation then browser:ReapplyDock() end
             end)
         end
         if type(WorldMapFrame.UpdateMaximizedSize) == "function" then
@@ -1374,7 +1473,10 @@ function ns:CreateBrowserUI()
         local regen = CreateFrame("Frame")
         regen:RegisterEvent("PLAYER_REGEN_ENABLED")
         regen:SetScript("OnEvent", function()
-            if ns.browser == browser and browser.dockPending then browser:ReapplyDock() end
+            if ns.browser == browser and browser.dockPending then
+                if WorldMapFrame and WorldMapFrame:IsShown() then browser:OnMapShown()
+                else browser:AutoShow() end
+            end
         end)
         browser.regenFrame = regen
     end
@@ -1391,18 +1493,49 @@ function ns:CreateBrowserUI()
     return browser
 end
 
+function ns:CreateBrowserUI()
+    if self.browserConstructionError then return nil end
+    local ok, browser = pcall(BuildBrowserUI, self)
+    if ok then return browser end
+    self.browserConstructionError = tostring(browser)
+    -- A named frame or secure hook may already exist. Do not create duplicates.
+    local partial = self.browser
+    self.browser = nil
+    if partial and partial.panel and not ns.MapCompatibility:InCombat() then
+        pcall(partial.panel.Hide, partial.panel)
+        if type(partial.panel.UnregisterAllEvents) == "function" then pcall(partial.panel.UnregisterAllEvents, partial.panel) end
+        if type(partial.panel.SetScript) == "function" then
+            pcall(partial.panel.SetScript, partial.panel, "OnUpdate", nil)
+            pcall(partial.panel.SetScript, partial.panel, "OnEvent", nil)
+        end
+        if partial.icon and type(partial.icon.Hide) == "function" then pcall(partial.icon.Hide, partial.icon) end
+    end
+    if self.Print then self:Print("Location panel unavailable until reload: " .. self.browserConstructionError) end
+    return nil
+end
+
 function ns:SetupBrowser()
+    if self.browserConstructionError then return nil end
     if self.browser and self.browser.panel then return self.browser end
-    if WorldMapFrame then return self:CreateBrowserUI() end
+    if WorldMapFrame and not ns.MapCompatibility:InCombat() then
+        local browser = self:CreateBrowserUI()
+        if (browser or self.browserConstructionError) and self.browserWaiter then
+            self.browserWaiter:UnregisterAllEvents()
+            self.browserWaiter = nil
+        end
+        return browser
+    end
     if not self.browserWaiter then
         local waiter = CreateFrame("Frame")
         waiter:RegisterEvent("ADDON_LOADED")
         waiter:RegisterEvent("PLAYER_LOGIN")
+        waiter:RegisterEvent("PLAYER_REGEN_ENABLED")
         waiter:SetScript("OnEvent", function(frame)
-            if not WorldMapFrame then return end
-            frame:UnregisterAllEvents()
-            ns.browserWaiter = nil
-            ns:CreateBrowserUI()
+            if not WorldMapFrame or ns.MapCompatibility:InCombat() then return end
+            if ns:CreateBrowserUI() or ns.browserConstructionError then
+                frame:UnregisterAllEvents()
+                ns.browserWaiter = nil
+            end
         end)
         self.browserWaiter = waiter
     end
@@ -1414,12 +1547,17 @@ end
 --------------------------------------------------------------------------------------------
 
 function Browser:UpdateIcon()
+    if self:DeferDock() then return end
     -- The icon lives on the map frame. Create it lazily: WorldMapFrame's overlay
     -- frames and Questie's button library may not exist until the map is built.
     -- The icon exists only while the map is open, like the column.
     if not WorldMapFrame or not WorldMapFrame:IsShown() then return end
     local icon = self.icon or self:CreateIcon()
     icon:SetShown(true)
+    if icon.glyph then
+        local open = ns.db and ns.db.browserEnabled ~= false
+        icon.glyph:SetVertexColor(open and 1 or 0.72, open and 1 or 0.72, open and 1 or 0.72)
+    end
     if icon.managed then
         -- Showing or hiding a managed button collapses or frees its slot; let
         -- Krowi reflow the stack now that visibility is final.
@@ -1432,25 +1570,25 @@ end
 -- The map's own OnHide takes the column with it. This does not touch the saved
 -- position or the auto-show setting.
 function Browser:OnMapHidden()
+    if self:DeferDock() then return end
     if not self.panel then return end
-    self:HideRowTooltip()
-    self.panel:Hide()
-    self:ApplyReservation()
+    return self:RunLayout("mapHiding", "map hide", function()
+        self:HideRowTooltip()
+        self.panel.filter:ClearFocus()
+        self.panel:Hide()
+        return self:ApplyReservation()
+    end)
 end
 
 function Browser:OnMapShown()
+    if self:DeferDock() then return end
     if not self.panel then return end
     -- The column sits above the map but below tooltips; the map's level can be
     -- changed by other addons, so raise it again on every open.
-    RaiseTo(self.panel, WorldMapFrame, 10)
-    if not ns.db or ns.db.browserEnabled == false then
-        self.blockedHidden = false
-        self.panel:Hide()
-        self:ApplyReservation()
-        self:UpdateIcon()
-        return
-    end
-    self:AutoShow()
+    if not self:RunLayout("mapShowing", "map show", function()
+        RaiseTo(self.panel, WorldMapFrame, 10)
+        return self:AutoShow()
+    end) then return false end
     -- The frame can still be settling into its maximized size on the frame
     -- after OnShow; take the final height once the layout pass is done.
     if C_Timer and C_Timer.After then
@@ -1527,6 +1665,7 @@ function Browser:UpdateCursor()
         if scaleOk and ns.ClassificationIsFiniteNumber(value) and value > 0 then scale = value end
     end
     local cursorX, cursorY = GetCursorPosition()
+    if not ns.ClassificationIsFiniteNumber(cursorX) or not ns.ClassificationIsFiniteNumber(cursorY) then return clear() end
     scale = scale or 1
     local x, y = ns.Location:MapCursorPosition(cursorX / scale, cursorY / scale,
         left, top, right - left, top - bottom)
@@ -1541,6 +1680,7 @@ function Browser:UpdateCursor()
 end
 
 function Browser:ApplyLayout()
+    if self:DeferDock() then return end
     local panel = self.panel
     if not panel then return end
     local height = self:GetDockHeight()
@@ -1549,94 +1689,75 @@ function Browser:ApplyLayout()
 
 end
 
+-- The preference is the requested state, distinct from temporary map/layout visibility.
 function Browser:Show()
-    -- Opening the column is an action, not a setting change: whether it
-    -- returns with the map stays under the user's control.
+    if ns.db then ns.db.browserEnabled = true end
     if self:IsLayoutBlocked() then
-        ns:Print("The location column needs the maximized map or the quest log closed.")
-        self.blockedHidden = true
-        self.panel:Hide()
-        self:ApplyReservation()
-        self:UpdateIcon()
-        return
+        ns:Print("Locations will open when you maximize the map or close the quest log.")
     end
-    self:UpdateScope()
-    self.blockedHidden = false
-    self:ApplyLayout()
-    self.panel:Show()
-    self:ApplyReservation()
-    self:UpdateIcon()
-    self:ScheduleRefresh(0)
+    self:AutoShow()
+    if ns.UpdateUI then ns:UpdateUI() end
 end
 
 function Browser:Hide()
-    -- Closing the column closes it; whether it returns with the map stays a
-    -- setting the user controls.
-    self.blockedHidden = false
-    self:HideRowTooltip()
-    self.panel:Hide()
-    self:ApplyReservation()
-    self:UpdateIcon()
+    if ns.db then ns.db.browserEnabled = false end
+    self:AutoShow()
+    if ns.UpdateUI then ns:UpdateUI() end
 end
 
 function Browser:AutoShow()
-    if ns.db.browserEnabled == false then
-        self.blockedHidden = false
-        self.panel:Hide()
-        self:ApplyReservation()
+    if self:DeferDock() then return end
+    return self:RunLayout("autoShowing", "visibility", function()
+        local wanted = ns.db and ns.db.browserEnabled ~= false
+        local blocked = wanted and self:IsLayoutBlocked()
+        self.blockedHidden = blocked and true or false
+        if not wanted or blocked or not WorldMapFrame:IsShown() then
+            self:HideRowTooltip()
+            self.panel.filter:ClearFocus()
+            self.panel:Hide()
+        else
+            self:UpdateScope()
+            self:ApplyLayout()
+            self.panel:Show()
+            self:UpdateNavigation()
+            self:ScheduleRefresh(0)
+        end
+        if self:ApplyReservation() == false then return false end
         self:UpdateIcon()
-        return
+    end)
+end
+
+function Browser:UpdateNavigation()
+    local panel = self.panel
+    if not panel or not panel.navigation then return end
+    local label = ns.Waypoints:GetStatus()
+    if panel.navText ~= label then
+        panel.navText = label
+        Journal.FitText(panel.navigation, label, CONTENT_WIDTH - 126)
     end
-    if self:IsLayoutBlocked() then
-        self.blockedHidden = true
-        self:HideRowTooltip()
-        self.panel:Hide()
-        self:ApplyReservation()
-        self:UpdateIcon()
-        return
-    end
-    self:UpdateScope()
-    self.blockedHidden = false
-    self:ApplyLayout()
-    self.panel:Show()
-    self:ApplyReservation()
-    self:UpdateIcon()
-    self:ScheduleRefresh(0)
+    panel.clearButton:SetShown(ns.Waypoints:HasWaypoint())
 end
 
 function ns:ToggleBrowser()
-    self:SetupBrowser()
-    local browser = self.browser
+    -- Existing preference may be changed in combat; the layout applies later.
+    if self.browser and self.browser.panel and self.MapCompatibility:IsDisplayed()
+        and self.db.browserEnabled ~= false then
+        self.browser:Hide()
+        return true
+    end
+    if self.MapCompatibility:InCombat() then
+        self:Print("Cannot open the map during combat.")
+        return false
+    end
+    local opened, reason = self.MapCompatibility:Open()
+    if not opened then self:Print(reason); return false end
+    local browser = self:SetupBrowser()
     if not browser or not browser.panel then
-        self:Print("The world map is not available yet; open the map once and try again.")
-        return
-    end
-    if WorldMapFrame and WorldMapFrame:IsShown() and browser.panel:IsShown() then
-        browser:Hide()
-        return
-    end
-    if WorldMapFrame and not WorldMapFrame:IsShown() then
-        if InCombatLockdown and InCombatLockdown() then
-            self:Print("Cannot open the map during combat.")
-            return
-        end
-        local opened = false
-        if C_Map and type(C_Map.OpenWorldMap) == "function" then
-            local mapID = GetWorldMapID()
-            if mapID and pcall(C_Map.OpenWorldMap, mapID) then
-                opened = WorldMapFrame and WorldMapFrame:IsShown() or false
-            end
-        end
-        if not opened and type(WorldMapFrame.Show) == "function" then
-            pcall(WorldMapFrame.Show, WorldMapFrame)
-            opened = WorldMapFrame:IsShown()
-        end
-        if not opened then
-            self:Print("Open the world map to browse its locations.")
-            return
-        end
+        self:Print(self.browserConstructionError and "The location panel failed to initialize; reload required." or "The location panel is not available yet; try again after the world map loads.")
+        return false
     end
     browser:Show()
+    return browser.panel:IsShown() == true
 end
 
 --------------------------------------------------------------------------------------------
@@ -1647,47 +1768,32 @@ end
 -- open the map when it is closed, then focus once the map frame has finished
 -- showing.
 function ns:FocusBrowserFilter(text)
-    self:SetupBrowser()
-    local browser = self.browser
+    if self.MapCompatibility:InCombat() then
+        self:Print("Cannot focus the location panel during combat.")
+        return false
+    end
+    local opened, reason = self.MapCompatibility:Open()
+    if not opened then self:Print(reason); return false end
+    local browser = self:SetupBrowser()
     if not browser or not browser.panel then
-        self:Print("The location panel is not available yet; open the world map once and try again.")
+        self:Print(self.browserConstructionError and "The location panel failed to initialize; reload required." or "The location panel is not available yet; try again after the world map loads.")
         return false
     end
-
-    local function Focus()
-        if not WorldMapFrame or not WorldMapFrame:IsShown() then
-            self:Print("Open the world map to use the location filter.")
-            return
-        end
-        if not browser.panel:IsShown() then browser:Show() end
-        if not browser.panel:IsShown() then return end
-        local filter = browser.panel.filter
-        if not filter then return end
-        filter:SetText(text or "")
-        filter:SetFocus()
-        if type(filter.HighlightText) == "function" then filter:HighlightText() end
-    end
-
-    if WorldMapFrame and WorldMapFrame:IsShown() then
-        Focus()
-        return true
-    end
-    if InCombatLockdown and InCombatLockdown() then
-        self:Print("Cannot open the map during combat.")
+    if not browser.panel:IsShown() then browser:Show() end
+    if not browser.panel:IsShown() then return false end
+    local filter = browser.panel.filter
+    if not filter then return false end
+    if self.MapCompatibility:IsGamepadUI() then
+        self:Print("Select the location filter manually in gamepad mode.")
         return false
     end
-    local opened = false
-    if C_Map and type(C_Map.OpenWorldMap) == "function" then
-        local mapID = self.GetWorldMapID and self.GetWorldMapID()
-        if mapID then opened = pcall(C_Map.OpenWorldMap, mapID) end
+    filter:SetText(ns.ReadableType(text, "string") and text or "")
+    filter:SetFocus()
+    if type(filter.HasFocus) == "function" and filter:HasFocus() ~= true then
+        self:Print("Click the location filter to begin searching.")
+        return false
     end
-    if not opened and WorldMapFrame and type(WorldMapFrame.Show) == "function" then
-        pcall(WorldMapFrame.Show, WorldMapFrame)
-    end
-    local function Delayed()
-        if WorldMapFrame and WorldMapFrame:IsShown() then Focus() end
-    end
-    if C_Timer and C_Timer.After then C_Timer.After(0.3, Delayed) else Delayed() end
+    if type(filter.HighlightText) == "function" then filter:HighlightText() end
     return true
 end
 
@@ -1789,6 +1895,7 @@ function Browser:ScrollLineIntoView(line)
 end
 
 function Browser:Render()
+    if self:DeferDock() then return end
     local panel = self.panel
     if not panel or not panel:IsShown() then return end
 
@@ -1806,7 +1913,8 @@ function Browser:Render()
         return
     end
     if not ns.ready then
-        panel.message:SetText("Indexing locations...")
+        panel.message:SetText(ns.lastScan and ns.lastScan.state == "failed" and
+            "Indexing failed. See /fw status or retry." or "Indexing locations...")
         panel.status:SetText("")
         panel.scopeTitle:SetText("")
         self:HideLines()
@@ -1837,10 +1945,30 @@ function Browser:Render()
 
     panel.message:SetText("")
     local query = panel.filter:GetText() or ""
+    local nearMe = ns.db and ns.db.browserNearMe == true
+    local distanceFor
+    if nearMe then
+        local playerMap, playerX, playerY = GetPlayerZonePosition()
+        local distances = {}
+        distanceFor = function(row)
+            local distance = distances[row.node]
+            if distance == nil then
+                distance = DistanceTo(playerMap, playerX, playerY, row.mapID, row.node.x, row.node.y) or false
+                distances[row.node] = distance
+            end
+            return distance or nil
+        end
+    end
+    local scopeMaps
+    if mode == "map" then
+        scopeMaps = ns.GetMapsFor and ns:GetMapsFor(mapID, false) or { mapID }
+    end
+    local showZones = mode == "all" or (scopeMaps and #scopeMaps > 1)
     local sections, browseMeta = ns:BrowseEntries({
-        maps = mode == "map" and { mapID } or nil,
+        maps = scopeMaps,
         query = query,
         categories = ns.db and ns.db.categories,
+        distanceFor = distanceFor,
     })
     -- Group counts describe the map, not the text query, so they keep the
     -- unfiltered numbers while the user types.
@@ -1857,32 +1985,6 @@ function Browser:Render()
         return true
     end
 
-    -- Near-me mode reorders each section's fresh row tables by yard distance
-    -- and adds the distance to the row detail. Rows on another continent have
-    -- no distance and sort after the rest.
-    local nearMe = ns.db and ns.db.browserNearMe == true
-    if nearMe then
-        local playerMap, playerX, playerY = GetPlayerZonePosition()
-        for sectionIndex = 1, #sections do
-            local section = sections[sectionIndex]
-            if InScope(section) then
-                for rowIndex = 1, #section.rows do
-                    local row = section.rows[rowIndex]
-                    row.distance = DistanceTo(playerMap, playerX, playerY,
-                        row.mapID, row.node.x, row.node.y)
-                end
-                table.sort(section.rows, function(a, b)
-                    local da, db = a.distance or math.huge, b.distance or math.huge
-                    if da ~= db then return da < db end
-                    if a.sortName ~= b.sortName then return a.sortName < b.sortName end
-                    if a.sortSub ~= b.sortSub then return a.sortSub < b.sortSub end
-                    if a.mapID ~= b.mapID then return a.mapID < b.mapID end
-                    return a.coord < b.coord
-                end)
-            end
-        end
-    end
-
     local items, truncated = {}, false
     local function Push(item)
         if #items >= MAX_LINES then truncated = true; return false end
@@ -1895,13 +1997,12 @@ function Browser:Render()
         if section.total > 0 and InScope(section) then
             if not Push({ kind = "section", section = section }) then full = true; break end
             if not self.collapsed[section.key] then
-                -- Near-me ordering interleaves zones, so a zone heading is
-                -- emitted once per section and later rows of that zone render
-                -- without a repeated heading.
+                -- Distance ordering can interleave zones, so every near-me
+                -- row carries its zone instead of misleading section headings.
                 local seenZones = {}
                 for rowIndex = 1, #section.rows do
                     local row = section.rows[rowIndex]
-                    if mode == "all" and not seenZones[row.zoneName] then
+                    if showZones and not nearMe and not seenZones[row.zoneName] then
                         seenZones[row.zoneName] = true
                         if not Push({ kind = "zone", section = section, zone = row.zoneName }) then
                             full = true
@@ -1948,8 +2049,13 @@ function Browser:Render()
             -- marker beside it folds the section away.
             line:SetHeight(SECTION_HEIGHT)
             line.background:SetColorTexture(ns.Colors.leather[1], ns.Colors.leather[2],
-                ns.Colors.leather[3], 0.55)
-            if Journal.AtlasInfo("StoryHeader-BG") then line.background:SetAtlas("StoryHeader-BG") end
+                ns.Colors.leather[3], 0.65)
+            if Journal.AtlasInfo("StoryHeader-BG") then
+                line.background:SetAtlas("StoryHeader-BG")
+                if line.background.SetVertexColor then
+                    line.background:SetVertexColor(0.90, 0.72, 0.40, 0.90)
+                end
+            end
             line.background:SetAlpha(1)
             line.marker:Show()
             line.marker.mark:SetText(self.collapsed[section.key] and "+" or "-")
@@ -1957,11 +2063,11 @@ function Browser:Render()
             line.heading:SetPoint("LEFT", 30, 1)
             line.heading:SetText(section.name)
             local active = self:GetCategory() == section.key
-            line.heading:SetTextColor(ns.Colors.brightGold[1], ns.Colors.brightGold[2],
-                ns.Colors.brightGold[3])
-            if line.heading.SetAlpha then line.heading:SetAlpha(active and 1 or 0.75) end
+            line.heading:SetTextColor(1.00, 0.84, 0.24)
+            if line.heading.SetAlpha then line.heading:SetAlpha(active and 1 or 0.90) end
             line.heading:Show()
             line.count:SetFormattedText("%d%s", section.total, section.capped and "+" or "")
+            line.count:SetTextColor(0.84, 0.72, 0.46)
             line.count:Show()
             y = y + SECTION_HEIGHT
         elseif item.kind == "zone" then
@@ -1986,6 +2092,9 @@ function Browser:Render()
             line.title:SetTextColor(ns.Colors.parchment[1], ns.Colors.parchment[2], ns.Colors.parchment[3])
             line.title:Show()
             local sub = type(row.sub) == "string" and row.sub or ""
+            if nearMe and showZones then
+                sub = row.zoneName .. (sub ~= "" and (" - " .. sub) or "")
+            end
             FitText(line.detail, sub, ROW_DETAIL_WIDTH)
             line.detail:Show()
             local distance = nearMe and ns.Location:FormatDistance(row.distance)
@@ -2049,7 +2158,8 @@ local function GetRegionRect(region)
     local ok, left, right, top, bottom = pcall(function()
         return region:GetLeft(), region:GetRight(), region:GetTop(), region:GetBottom()
     end)
-    if not ok or type(left) ~= "number" or type(right) ~= "number" then return nil end
+    if not ok or not ns.ClassificationIsFiniteNumber(left) or not ns.ClassificationIsFiniteNumber(right)
+        or not ns.ClassificationIsFiniteNumber(top) or not ns.ClassificationIsFiniteNumber(bottom) then return nil end
     return left, right, top, bottom
 end
 
@@ -2057,7 +2167,7 @@ local function RegionLabel(region)
     if not region then return "<none>" end
     if region == WorldMapFrame then return "WorldMapFrame" end
     local name = type(region.GetName) == "function" and region:GetName()
-    return name or "<unnamed>"
+    return ns.ReadableType(name, "string") and name or "<unnamed>"
 end
 
 local function OverlapSize(a, b)

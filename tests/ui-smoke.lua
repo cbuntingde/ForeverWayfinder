@@ -115,7 +115,9 @@ local function newFrame(kind)
         self._value = value
         if self._scripts.OnValueChanged then self._scripts.OnValueChanged(self, value) end
     end
-    obj.HasFocus = function() return false end
+    obj.HasFocus = function(self) return rawget(self, "_focused") == true end
+    obj.SetFocus = function(self) self._focused = true end
+    obj.ClearFocus = function(self) self._focused = false end
     obj.GetFrameLevel = function() return 1 end
     obj.GetPoint = function() return nil end
     -- Anchors are recorded so a test can check that a region really spans its
@@ -251,6 +253,7 @@ TomTom = {
 
 local ns = {}
 loadModule("Classification.lua")("ForeverWayfinder", ns)
+loadModule("MapCompatibility.lua")("ForeverWayfinder", ns)
 loadModule("Location.lua")("ForeverWayfinder", ns)
 loadModule("Core.lua")("ForeverWayfinder", ns)
 loadModule("Waypoints.lua")("ForeverWayfinder", ns)
@@ -323,7 +326,7 @@ local ok, err = pcall(function()
     check("search created", search ~= nil)
     ns:ToggleSearchUI()
     check("search toggled shown", search:IsShown() == true)
-    check("search focuses query", true)
+    check("search focuses query", search.queryInput:HasFocus())
     search.RefreshResults()
 
     ns.ready = true
@@ -401,7 +404,7 @@ local ok, err = pcall(function()
     }
     ns.mapNameCache = {}
     ns.Waypoints = { Set = function() return true end, ClearLast = function() return true end,
-        HasWaypoint = function() return false end }
+        HasWaypoint = function() return false end, GetStatus = function() return "Navigation ready" end }
     loadModule("Browser.lua")("ForeverWayfinder", ns)
     loadModule("MapDrag.lua")("ForeverWayfinder", ns)
 
@@ -452,6 +455,7 @@ local ok, err = pcall(function()
         },
     }
 
+    WorldMapFrame._shown = true
     browser:Show()
     local spacerPoints = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points")
     check("maximized map keeps its width for the dock", WorldMapFrame._width == 1000,
@@ -476,6 +480,14 @@ local ok, err = pcall(function()
     local function Near(a, b) return type(a) == "number" and math.abs(a - b) < 1e-6 end
     mapScroll.targetScrollX, mapScroll.targetScrollY = 0.5, 0.5
     dragCursorX, dragCursorY = 500, 500
+    check("experimental right drag is off by default", ns.db.rightDrag == false)
+    MapCanvasScrollControllerMixin.OnMouseDown(mapScroll, "RightButton")
+    dragCursorX, dragCursorY = 450, 520
+    MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
+    check("disabled right drag leaves native scroll untouched", mapScroll.targetScrollX == 0.5)
+    MapCanvasScrollControllerMixin.OnMouseUp(mapScroll, "RightButton")
+    ns.db.rightDrag = true
+    dragCursorX, dragCursorY = 500, 500
     MapCanvasScrollControllerMixin.OnMouseDown(mapScroll, "RightButton")
     dragCursorX, dragCursorY = 450, 520
     MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
@@ -491,6 +503,18 @@ local ok, err = pcall(function()
     MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
     MapCanvasScrollControllerMixin.OnMouseUp(mapScroll, "RightButton")
     check("right click inside the slop does not pan", mapScroll.targetScrollX == clickX)
+    dragCursorX, dragCursorY = 500, 500
+    MapCanvasScrollControllerMixin.OnMouseDown(mapScroll, "RightButton")
+    InCombatLockdown = function() return true end
+    dragCursorX, dragCursorY = 450, 520
+    MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
+    check("combat interrupts private right drag", mapScroll.targetScrollX == clickX
+        and mapScroll.mouseButtonInfo.RightButton.startX == 500)
+    InCombatLockdown = function() return false end
+    MapCanvasScrollControllerMixin.OnUpdate(mapScroll, 0.016)
+    check("interrupted drag does not resume after combat", mapScroll.targetScrollX == clickX)
+    MapCanvasScrollControllerMixin.OnMouseUp(mapScroll, "RightButton")
+    ns.db.rightDrag = false
     browser:Render()
     check("map mode lists rows", ShownLines() == 8, ShownLines())
     check("map mode names the map", sidebar.scopeTitle._text == "Elwynn Forest", sidebar.scopeTitle._text)
@@ -510,6 +534,25 @@ local ok, err = pcall(function()
     sidebar.filter:GetScript("OnEnterPressed")(sidebar.filter)
     check("refresh invalidates the pooled selection", waypointTitle == nil)
     ns.Waypoints.Set = savedSet
+
+    -- Ranking must happen before the result cap, not after clipping by name.
+    ns.index[1415][0.2] = Node(0.2, 0.3, "Aardvark Vendor", "Supplies", { vendor=true })
+    ns.rowCache = nil
+    local nearSections = ns:BrowseEntries({ maps={1415}, limit=1,
+        distanceFor=function(row) return row.name == "Smith Blunt" and 1 or 100 end })
+    local vendorSection
+    for _, section in ipairs(nearSections) do if section.key == "vendor" then vendorSection=section end end
+    check("distance ranking is applied before the cap", vendorSection and vendorSection.rows[1].name == "Smith Blunt")
+    ns.index[1415][0.2] = nil
+    ns.rowCache = nil
+    local disabled = { vendor=true, repair=false }
+    local disabledMatches = ns:SearchEntries("", "repair", "", 100, disabled)
+    check("search cannot match a disabled category through another enabled one", #disabledMatches == 0)
+    local disabledSections = ns:BrowseEntries({ query="repair", categories=disabled })
+    local count=0; for _,section in ipairs(disabledSections) do count=count+#section.rows end
+    check("browser cannot match a disabled category through another enabled one", count==0)
+    local cappedResults, cappedReason = ns:SearchEntries("", "", "1415", 1, ns.db.categories)
+    check("search reports real truncation", #cappedResults==1 and cappedReason=="capped")
 
     -- The chip counts describe locations, not list rows: the smith is listed
     -- under two categories but stands in one place.
@@ -707,15 +750,15 @@ local ok, err = pcall(function()
     check("rail mode retired", ns.db.browserCollapsed == nil)
 
     sidebar.clearButton:GetScript("OnClick")()
-    browser:Hide()
-    check("hide keeps the auto-show flag", ns.db.browserEnabled == true)
-    browser:Show()
-
-    -- Opening the column is an action; the auto-show flag belongs to the user.
-    ns.db.browserEnabled = false
-    browser:Show()
-    check("show does not turn the auto-show flag on", ns.db.browserEnabled == false)
-    ns.db.browserEnabled = true
+    browser.closeButton:GetScript("OnClick")()
+    check("explicit close persists visibility", ns.db.browserEnabled == false)
+    ns:InitDB()
+    check("closed preference survives saved-variable initialization", ns.db.browserEnabled == false)
+    browser:OnMapHidden()
+    browser:OnMapShown()
+    check("closed panel remains hidden when the map returns", not sidebar:IsShown())
+    browser.icon:GetScript("OnClick")(browser.icon, "LeftButton")
+    check("map icon explicitly restores persistent visibility", ns.db.browserEnabled == true and sidebar:IsShown())
 
     -- The column lives inside the map frame; it follows the map's open/close
     -- and reserves its strip in every map layout.
@@ -741,8 +784,7 @@ local ok, err = pcall(function()
     browser:Hide()
     FireMapHook("OnShow")
     check("disabled column stays hidden on map open", sidebar:IsShown() == false)
-    ns.db.browserEnabled = true
-    FireMapHook("OnShow")
+    browser.icon:GetScript("OnClick")(browser.icon, "LeftButton")
     check("enabled column returns with the map", sidebar:IsShown() == true)
 
     -- Minimized layouts grow by the reserved strip, like SetQuestLogPanelShown
@@ -763,6 +805,21 @@ local ok, err = pcall(function()
     check("minimized spacer reserves the column", spacerPoints ~= nil
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -359,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
+
+    -- Simulate native frame failure after layout has begun.
+    local spacer = WorldMapFrame.TitleCanvasSpacerFrame
+    local originalSetPoint = spacer.SetPoint
+    spacer.SetPoint = function() error("mock native anchor failure") end
+    check("layout failure is contained", browser:ReapplyDock() == false)
+    check("layout guards released after failure", not browser.applyingSpacer and not browser.applyingReservation and not browser.reapplyingDock)
+    check("failure invalidates geometry and remains retryable", browser.dockPending and not browser.appliedReserve and browser.lastLayoutError:find("mock native anchor failure", 1, true))
+    spacer.SetPoint = originalSetPoint
+    check("layout recovers on subsequent pass", browser:ReapplyDock() == true and not browser.dockPending and not browser.lastLayoutError and browser.appliedReserve > 0)
+    local originalLayout = browser.ApplyLayout
+    browser.ApplyLayout = function() error("mock layout failure") end
+    check("visibility layout failure releases guard", browser:AutoShow() == false and not browser.autoShowing and browser.dockPending)
+    browser.ApplyLayout = originalLayout
+    check("visibility retry clears error", browser:AutoShow() == true and not browser.dockPending and not browser.lastLayoutError)
 
     local originalScreenWidth = UIParent.GetWidth
     UIParent.GetWidth = function() return 960 end
@@ -787,7 +844,11 @@ local ok, err = pcall(function()
         and spacerPoints.BOTTOMRIGHT ~= nil and spacerPoints.BOTTOMRIGHT.x == -336,
         spacerPoints and spacerPoints.BOTTOMRIGHT and tostring(spacerPoints.BOTTOMRIGHT.x))
     browser:Show()
-    check("an explicit open is refused in the quest-log layout", sidebar:IsShown() == false)
+    check("opening in the quest-log layout is deferred", not sidebar:IsShown() and ns.db.browserEnabled == true)
+    browser.icon:GetScript("OnClick")(browser.icon, "LeftButton")
+    check("blocked icon can cancel the requested open", not sidebar:IsShown() and ns.db.browserEnabled == false)
+    browser.icon:GetScript("OnClick")(browser.icon, "LeftButton")
+    check("blocked icon can request open on layout recovery", ns.db.browserEnabled == true)
 
     -- A maximized map has room for the column beside the quest log.
     WorldMapFrame._maximized = true
@@ -825,12 +886,47 @@ local ok, err = pcall(function()
     check("maximizing restores the full column height", sidebar:GetHeight() == 772,
         sidebar:GetHeight())
 
+    -- Closing in combat updates the preference immediately. Docking is secure
+    -- layout work and is retried when lockdown ends, without overlaying the map.
+    browser:Hide()
+    InCombatLockdown = function() return true end
+    browser:Show()
+    check("combat open is deferred without covering the map", not sidebar:IsShown() and browser.dockPending)
+    check("deferred combat open preserves user preference", ns.db.browserEnabled == true)
+    InCombatLockdown = function() return false end
+    browser.regenFrame:GetScript("OnEvent")()
+    check("combat exit restores requested panel", sidebar:IsShown() and not browser.dockPending)
+    InCombatLockdown = function() return true end
+    browser:Hide()
+    check("combat close defers visibility and remembers preference", sidebar:IsShown() and not ns.db.browserEnabled and browser.dockPending)
+    local reserved = rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points").BOTTOMRIGHT.x
+    browser:ReapplyDock()
+    check("combat close leaves native viewport intact", rawget(WorldMapFrame.TitleCanvasSpacerFrame, "_points").BOTTOMRIGHT.x == reserved)
+    InCombatLockdown = function() return false end
+    browser.regenFrame:GetScript("OnEvent")()
+    check("combat exit does not reopen explicitly closed panel", not sidebar:IsShown())
+
     -- /fw browse opens the map but does not rearrange it.
     browser:Hide()
     WorldMapFrame._maximized = false
     ns:ToggleBrowser()
     check("/fw browse leaves the map layout alone", WorldMapFrame._maximized == false)
     check("/fw browse shows the column", sidebar:IsShown() == true)
+    check("/fw find focuses displayed filter", ns:FocusBrowserFilter("guard") == true
+        and sidebar.filter:HasFocus() and sidebar.filter:GetText() == "guard")
+    sidebar.filter:SetText("")
+    sidebar.filter:ClearFocus()
+    WorldMapFrame._shown = false
+    securecallfunction = function(fn, ...) return fn(...) end
+    C_Map.OpenWorldMap = function() return nil end
+    check("find reports failure when map refuses to open", ns:FocusBrowserFilter("guard") == false)
+    check("browse reports failure when map refuses to open", ns:ToggleBrowser() == false)
+    C_Map.OpenWorldMap = function() WorldMapFrame._shown = true end
+    check("find opens through native dispatcher and focuses", ns:FocusBrowserFilter("guard") == true
+        and sidebar.filter:HasFocus())
+    sidebar.filter:SetText("")
+    sidebar.filter:ClearFocus()
+    securecallfunction = nil
 
     -- Stitched map art (Phase D): opt-in zone art on a continent canvas.
     local canvas = newFrame("frame")
@@ -876,6 +972,14 @@ local ok, err = pcall(function()
     InCombatLockdown = function() return false end
     ns.Stitch:SetEnabled(false)
 
+    ns.Stitch:SetEnabled(true)
+    InCombatLockdown = function() return true end
+    ns.Stitch:SetEnabled(false)
+    check("disabling stitched art in combat defers texture changes", #ns.Stitch:GetTextures() == 8)
+    InCombatLockdown = function() return false end
+    ns.Stitch:Refresh()
+    check("deferred stitched art disable clears textures", #ns.Stitch:GetTextures() == 0)
+
     ns:ResetSettings()
     check("reset restores pin scale", ns.db.pinScale == 1.0)
     check("reset restores categories", ns.db.categories.vendor == true)
@@ -919,6 +1023,28 @@ local ok, err = pcall(function()
     check("release outside clears the move flag", mmButton.dragMoved == false)
     check("release outside keeps the angle", ns.db.minimapAngle == angleAfterDrag)
 
+    -- Native HandyNotes map updates must not run in combat, including a timer
+    -- queued before combat starts.
+    local pinUpdates, callback = 0, nil
+    HandyNotes = { UpdatePluginMap = function() pinUpdates = pinUpdates + 1 end }
+    local oldAfter = C_Timer.After
+    C_Timer.After = function(delay, fn)
+        if delay == 0.1 then callback = fn else fn() end
+    end
+    ns:Refresh()
+    check("pin refresh queues native update", callback ~= nil and pinUpdates == 0)
+    InCombatLockdown = function() return true end
+    callback()
+    check("pending pin callback defers in combat", pinUpdates == 0 and ns.mapRefreshDeferred)
+    ns:FlushMapRefresh()
+    check("combat cannot flush native map refresh", pinUpdates == 0)
+    InCombatLockdown = function() return false end
+    ns:FlushMapRefresh()
+    callback()
+    check("deferred pin refresh runs once after combat", pinUpdates == 1 and not ns.mapRefreshDeferred)
+    C_Timer.After = oldAfter
+    HandyNotes = nil
+
     -- The old inverted flag is moved to the positive name on load.
     local savedDb = ForeverWayfinderDB
     ForeverWayfinderDB = { hideMinimapButton = true }
@@ -931,6 +1057,17 @@ local ok, err = pcall(function()
     ns:UpdateUIStatus()
     ns:ToggleUI()
     check("settings toggled hidden", frame:IsShown() == false)
+    -- A failed named-frame construction must not be retried blindly.
+    ns.browser = nil
+    local oldCreateFrame = CreateFrame
+    local constructionAttempts = 0
+    CreateFrame = function(...)
+        constructionAttempts = constructionAttempts + 1
+        error("mock browser construction failure")
+    end
+    check("failed browser construction is contained", ns:CreateBrowserUI() == nil and ns.browserConstructionError and ns.browser == nil)
+    check("failed construction is not retried until reload", ns:SetupBrowser() == nil and constructionAttempts == 1)
+    CreateFrame = oldCreateFrame
 end)
 check("no runtime errors", ok, err)
 

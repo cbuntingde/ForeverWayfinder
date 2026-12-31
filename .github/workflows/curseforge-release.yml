@@ -57,11 +57,27 @@ jobs:
             echo "Release tag ${ref} does not match the addon TOC version." >&2
             exit 1
           fi
+          # Keep both flavor manifests identical; compile and test under Lua 5.1
+          # before packaging this exact release tag.
+          sudo apt-get update
+          sudo apt-get install --yes lua5.1
+          luac5.1 -p ./*.lua tests/*.lua
+          lua5.1 tests/manifest.lua
+          lua5.1 tests/run.lua
+          lua5.1 tests/scan.lua
+          lua5.1 tests/lifecycle.lua
+          for mode in full noatlas bare; do
+            lua5.1 tests/ui-smoke.lua "$mode"
+          done
           mkdir -p dist/ForeverWayfinder
           cp ./*.lua ./*.toc LICENSE dist/ForeverWayfinder/
+          cp -r Media dist/ForeverWayfinder/
           cd dist
           zip -r "ForeverWayfinder-${version}.zip" ForeverWayfinder
           unzip -Z1 "ForeverWayfinder-${version}.zip" | grep -q '^ForeverWayfinder/ForeverWayfinder.toc$'
+          unzip -Z1 "ForeverWayfinder-${version}.zip" | grep -q '^ForeverWayfinder/ForeverWayfinder_Camelot.toc$'
+          unzip -Z1 "ForeverWayfinder-${version}.zip" | grep -q '^ForeverWayfinder/MapCompatibility.lua$'
+          unzip -Z1 "ForeverWayfinder-${version}.zip" | grep -q '^ForeverWayfinder/Media/Icons/vendor.tga$'
           echo "ZIP=dist/ForeverWayfinder-${version}.zip" >> "$GITHUB_ENV"
       - name: Upload to CurseForge
         env:

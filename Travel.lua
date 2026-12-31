@@ -127,7 +127,7 @@ end
 -- -> uiMapID, mapX, mapY (normalized 0..1). Entries that already carry a map
 -- and normalized coordinates skip the converter. A nil or failing converter
 -- leaves only those entries, and every dropped place is counted in skipped.
-function ns.TravelSpawns(convert, enabled)
+function ns.TravelSpawns(convert, enabled, yieldStep)
     enabled = type(enabled) == "table" and enabled or {}
     local spawns = {}
     local skipped = 0
@@ -152,6 +152,7 @@ function ns.TravelSpawns(convert, enabled)
     local wantRaids = enabled.raid ~= false
     if wantDungeons or wantRaids then
         for index = 1, #INSTANCES do
+            if yieldStep then yieldStep() end
             local row = INSTANCES[index]
             local mapID, mapX, mapY
             if row[1] ~= nil then
@@ -184,6 +185,7 @@ function ns.TravelSpawns(convert, enabled)
 
     if enabled.boat ~= false then
         for index = 1, #TRANSPORTS do
+            if yieldStep then yieldStep() end
             local row = TRANSPORTS[index]
             local kind, route, continent = row[1], row[2], row[3]
             local mapID, mapX, mapY
@@ -207,7 +209,7 @@ function ns.TravelWorldPositionsAvailable()
     return C_Map ~= nil and type(C_Map.GetMapPosFromWorldPos) == "function"
 end
 
-function ns:IndexTravel()
+function ns:IndexTravel(yieldStep)
     -- The display filters read db.categories; the index itself carries every
     -- travel type so toggling a category works without another scan.
     local convert
@@ -218,23 +220,27 @@ function ns:IndexTravel()
             -- not required and may be absent.
             local ok, uiMapID, position = pcall(C_Map.GetMapPosFromWorldPos,
                 continent, { x = worldX, y = worldY })
-            if not ok or not ns.ClassificationIsPositiveInteger(uiMapID) then return nil end
-            -- The position is a Vector2D; read x/y directly, then GetXY.
+            if not ok or not ns.ClassificationIsPositiveInteger(uiMapID) or not ns.IsReadable(position) then return nil end
+            -- Use the exposed vector accessor or ordinary fields, never a
+            -- second representation to recover inaccessible accessor results.
             local mapX, mapY
-            local directOk, directX, directY = pcall(function() return position.x, position.y end)
-            if directOk then mapX, mapY = directX, directY end
-            if type(mapX) ~= "number" or type(mapY) ~= "number" then
-                local getOk, getX, getY = pcall(function() return position:GetXY() end)
-                if getOk then mapX, mapY = getX, getY end
+            local getXY = ns.ReadField(position, "GetXY")
+            if type(getXY) == "function" then
+                local got, x, y = pcall(getXY, position)
+                if not got or not ns.IsReadable(x) or not ns.IsReadable(y) then return nil end
+                mapX, mapY = x, y
+            else
+                mapX, mapY = ns.ReadField(position, "x"), ns.ReadField(position, "y")
             end
-            if type(mapX) ~= "number" or type(mapY) ~= "number" then return nil end
+            if not ns.ClassificationIsFiniteNumber(mapX) or not ns.ClassificationIsFiniteNumber(mapY) then return nil end
             return uiMapID, mapX, mapY
         end
     end
 
-    local spawns, stats = ns.TravelSpawns(convert)
+    local spawns, stats = ns.TravelSpawns(convert, nil, yieldStep)
     local added = 0
     for index = 1, #spawns do
+        if yieldStep then yieldStep() end
         local spawn = spawns[index]
         if self:AddSpawn(spawn.mapID, spawn.x, spawn.y, spawn.cats, spawn.entry) then
             added = added + 1
@@ -248,11 +254,13 @@ end
 
 -- The first dungeon/raid entrance at a node. Entrances are the only travel
 -- entries that carry a world instance ID.
-function ns.FindEntrance(node)
+function ns.FindEntrance(node, enabled)
     if type(node) ~= "table" or type(node.entries) ~= "table" then return nil end
     for index = 1, #node.entries do
         local entry = node.entries[index]
-        if type(entry) == "table" and ns.ClassificationIsPositiveInteger(entry.instanceID) then
+        if type(entry) == "table" and ns.ClassificationIsPositiveInteger(entry.instanceID)
+            and (not enabled or (entry.categories and ((entry.categories.dungeon and enabled.dungeon)
+                or (entry.categories.raid and enabled.raid)))) then
             return entry
         end
     end
@@ -268,12 +276,12 @@ function ns:GetDungeonMapID(entry)
     -- actually belongs to this instance before sending the player there.
     if mapID and C_Map and type(C_Map.GetWorldPosFromMapPos) == "function" then
         local ok, worldID = pcall(C_Map.GetWorldPosFromMapPos, mapID, { x = 0.5, y = 0.5 })
-        if ok and worldID == instanceID then return mapID end
+        if ok and ns.ClassificationIsPositiveInteger(worldID) and worldID == instanceID then return mapID end
     end
 end
 
 function ns:OpenDungeonMap(entry)
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+    if self.MapCompatibility:InCombat() then
         self:Print("Cannot open the dungeon map during combat.")
         return false
     end
@@ -282,20 +290,7 @@ function ns:OpenDungeonMap(entry)
         self:Print("No dungeon map is available for this entrance.")
         return false
     end
-
-    local opened = false
-    if C_Map and type(C_Map.OpenWorldMap) == "function" then
-        local ok, value = pcall(C_Map.OpenWorldMap, mapID)
-        opened = ok and value ~= false
-    end
-    if not opened and WorldMapFrame then
-        if type(WorldMapFrame.Show) == "function" then pcall(WorldMapFrame.Show, WorldMapFrame) end
-        if type(WorldMapFrame.SetMapID) == "function" then
-            opened = pcall(WorldMapFrame.SetMapID, WorldMapFrame, mapID)
-        end
-    end
-    if not opened then
-        self:Print("Could not open the dungeon map.")
-    end
-    return opened
+    local ok, reason = self.MapCompatibility:Open(mapID)
+    if not ok then self:Print(reason) end
+    return ok
 end

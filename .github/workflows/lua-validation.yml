@@ -25,25 +25,40 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes lua5.1 zip unzip
       - name: Validate Lua 5.1 syntax
-        run: luac5.1 -p Core.lua Classification.lua ZoneMap.lua Data.lua Travel.lua Waypoints.lua Search.lua Location.lua Browser.lua MapDrag.lua Stitch.lua Pins.lua UI.lua Minimap.lua tests/run.lua tests/ui-smoke.lua
+        run: luac5.1 -p ./*.lua tests/*.lua
+      - name: Validate Camelot manifests
+        run: lua5.1 tests/manifest.lua
       - name: Run pure Lua regression tests
-        run: lua5.1 tests/run.lua
+        run: |
+          lua5.1 tests/run.lua
+          lua5.1 tests/scan.lua
+          lua5.1 tests/lifecycle.lua
       - name: Run mocked WoW UI lifecycle tests
-        run: lua5.1 tests/ui-smoke.lua
+        run: |
+          lua5.1 tests/ui-smoke.lua
+          lua5.1 tests/ui-smoke.lua noatlas
+          lua5.1 tests/ui-smoke.lua bare
       - name: Build clean addon package
         run: |
           mkdir -p dist/ForeverWayfinder
           cp ./*.lua ./*.toc LICENSE dist/ForeverWayfinder/
+          cp -r Media dist/ForeverWayfinder/
           cd dist
           zip -r ForeverWayfinder.zip ForeverWayfinder
       - name: Verify package contents
         run: |
           unzip -l dist/ForeverWayfinder.zip
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/ForeverWayfinder.toc$'
+          unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/ForeverWayfinder_Camelot.toc$'
+          unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/MapCompatibility.lua$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Search.lua$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Browser.lua$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Location.lua$'
+          unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/Media/Icons/vendor.tga$'
           unzip -Z1 dist/ForeverWayfinder.zip | grep -q '^ForeverWayfinder/LICENSE$'
+          for file in ./*.lua; do
+            unzip -Z1 dist/ForeverWayfinder.zip | grep -Fxq "ForeverWayfinder/${file#./}"
+          done
           if unzip -Z1 dist/ForeverWayfinder.zip | grep -Eq '(^|/)(tests|docs|\.github)/'; then
             echo "Development-only files were included in the addon package."
             exit 1

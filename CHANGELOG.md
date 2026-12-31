@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.14.0
+
+- Add 22 custom bundled transparent `64×64` 32-bit RGBA `.tga` icons (`Media/Icons/*.tga`) for every category across world map pins, minimap pins, the sidebar, and settings, removing opaque square icon backgrounds and dark row icon boxes.
+- Polish the stock `WorldMapFrame` sidebar to match WoW Forever's antique-gold and dark-bronze palette: warm-gold tinted `CS_HelpTextures` selection and hover states, gold zone title, bronze hairline dividers on the header/coordinate strip/footer, warm-tinted `StoryHeader-BG` section headers, and a warm-gold scrollbar thumb.
+- Include `Media/` in release and validation zip packages.
+
+- Phase 2: recover dependency startup on login, relevant addon-load events, or manual refresh; reject duplicate HandyNotes registrations and isolate optional UI failures.
+- Version saved settings, migrate legacy flags safely, and preserve newer-version saved data during downgrades.
+- Release map docking guards after native layout errors, invalidate partial geometry, and report retryable failures through `/fw status`.
+
+- Phase 1: centralize Forever world-map opening and verify displayed map/focus results; report a manual fallback without forcing protected frame methods.
+- Reject inaccessible client values before numeric or string operations; defer world-map docking and experimental stitched art during combat.
+- Make private right-drag enhancement opt-in, capability-checked, and unavailable during lockdown; preserve native map controls.
+- Ship matching Interface 16001 base and Camelot TOCs, enforce both in package validation, and run Lua 5.1 regression tests before publication.
+
+- Fix the scan time budget to use an intra-frame clock. Pace local indexing at 50 ms intervals, 2 ms target, 200 work units maximum, 5-second restart cooldown, and pause in combat. Coalesce refreshes and report enumeration, over-budget slices, and invalid record IDs.
+- Negotiate newer QuestieDB contracts; parse numeric zone mappings without executing source; use faction templates for mailbox filtering and report unknown factions. Index mailboxes independently of display settings.
+- Rank nearest results before truncation, honor category filters consistently, and invalidate stale search rows, pin iterators, and browser selections during rebuilds.
+- Harden map and waypoint actions, minimap drag scale, right-drag hook lifecycle and stitched-map resize/crop handling; report navigation cleanup failures.
+- Extend regression coverage to scan scheduling, failure handling, faction data, result ordering, and all three UI fallback modes.
+
+- Persist the location sidebar open/closed preference across map closes and reloads. Temporary layout restrictions do not change it.
+- Refine docked map chrome, native close control, map icon state and navigation footer.
+- Add an optional Shortest Path Forever walking-route provider (API 2.6+) with TomTom fallback and a Walking routes setting. Clear only Wayfinder-owned navigation.
+
 ## 1.13.2
 
 - Fixed the blank location list when selecting All. Switching back from a category restores results in both This map and All zones.

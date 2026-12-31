@@ -164,9 +164,6 @@ function ns:CreateUI()
                     function() return ns.db.categories[key] end,
                     function(value)
                         ns.db.categories[key] = value
-                        -- Object enumeration is skipped at scan time while
-                        -- mailboxes are off, so re-enabling needs a rebuild.
-                        if key == "mailbox" and value then ns:StartScan() end
                     end, LABEL_SIZE)
             end
         end
@@ -208,7 +205,7 @@ function ns:CreateUI()
             ns:UpdateMinimapButton()
         end)
 
-    frame.browserRow = NextGridRow("Show panel with map",
+    frame.browserRow = NextGridRow("Locations panel",
         function() return ns.db.browserEnabled ~= false end,
         function(value)
             ns.db.browserEnabled = value
@@ -239,17 +236,24 @@ function ns:CreateUI()
             if ns.Stitch then ns.Stitch:SetEnabled(value) else ns.db.stitchWorld = value end
         end)
 
+    frame.rightDragRow = NextGridRow("Right drag (experimental)",
+        function() return ns.db.rightDrag == true end,
+        function(value) ns.db.rightDrag = value end)
+
+    frame.walkingRow = NextGridRow("Walking routes",
+        function() return ns.db.walkingRoutes ~= false end,
+        function(value) ns.db.walkingRoutes = value end)
+
     y = y - GridRows(gridIndex) * ROW_HEIGHT - 8
 
-    -- The active waypoint: the window says whether TomTom still holds one
-    -- and clears it when the row is clicked.
+    -- The active navigation: clear only Wayfinder-owned routes or pins.
     local waypointRow = CreateFrame("Button", nil, content)
     waypointRow:SetSize(SCROLL_WIDTH, ROW_HEIGHT)
     waypointRow:SetPoint("TOPLEFT", 0, y)
     waypointRow.hover = Journal.Solid(waypointRow, ns.Colors.pageHover)
     waypointRow.hover:SetAllPoints()
     waypointRow.hover:SetAlpha(0)
-    local waypointLabel = Journal.Body(waypointRow, 13, "Waypoint", ns.Colors.text, "LEFT")
+    local waypointLabel = Journal.Body(waypointRow, 13, "Navigation", ns.Colors.text, "LEFT")
     waypointLabel:SetPoint("LEFT", 8, 0)
     waypointRow.label = waypointLabel
     waypointRow.state = Journal.Body(waypointRow, 11, "", ns.Colors.gold, "RIGHT")
@@ -272,7 +276,7 @@ function ns:CreateUI()
     waypointRow:SetScript("OnLeave", function(self) self.hover:SetAlpha(0) end)
     waypointRow:SetScript("OnClick", function(self)
         local ok, reason = ns.Waypoints:ClearLast()
-        ns:Print(ok and "Waypoint cleared." or reason)
+        ns:Print(ok and "Navigation cleared." or reason)
         self:Refresh()
     end)
     frame.waypointRow = waypointRow
@@ -377,6 +381,8 @@ function ns:UpdateUI()
     if frame.minimapButtonRow then
         frame.minimapButtonRow:Refresh()
     end
+    if frame.walkingRow then frame.walkingRow:Refresh() end
+    if frame.rightDragRow then frame.rightDragRow:Refresh() end
     if frame.browserRow then
         frame.browserRow:Refresh()
     end
@@ -407,7 +413,7 @@ function ns:UpdateUIStatus()
     local width = CONTENT_WIDTH
 
     if self.blocked then
-        status:SetText("|cffff5555Disabled:|r " .. self.blocked)
+        status:SetText("|cffff5555Unavailable:|r " .. self.blocked .. " (Refresh to retry.)")
         bar:SetWidth(0)
         return
     end
@@ -415,15 +421,19 @@ function ns:UpdateUIStatus()
     if not self.ready then
         local scan = self.scan
         if scan then
-            local done = scan.npcPos - 1
-            local total = #scan.npcIds
-            if scan.phase == "objects" then
-                done = done + scan.objPos - 1
-                total = total + #scan.objIds
+            local done = scan.npcPos - 1 + scan.objPos - 1
+            local total = math.max(1, #scan.npcIds + #scan.objIds)
+            if scan.phase:find("enumerating", 1, true) then
+                status:SetText("Preparing QuestieDB index...")
+            elseif scan.phase == "travel" then
+                status:SetText("Indexing travel locations...")
+            else
+                status:SetFormattedText("Indexing... %d / %d", done, total)
             end
-            if total < 1 then total = 1 end
-            status:SetFormattedText("Indexing... %d / %d", done, total)
             bar:SetWidth(width * math.min(done / total, 1))
+        elseif self.lastScan and self.lastScan.state == "queued" then
+            status:SetText(self.lastScan.reason or "Index refresh queued.")
+            bar:SetWidth(0)
         elseif self.lastScan and self.lastScan.state == "failed" then
             status:SetText("|cffff5555Indexing failed:|r " .. tostring(self.lastScan.reason or "see /fw status"))
             bar:SetWidth(0)

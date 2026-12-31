@@ -7,6 +7,15 @@
 
 ---
 
+## Current behavior (1.14.0)
+
+- The existing `browserEnabled` saved boolean is the requested visibility state. Closing the panel or clicking the map icon updates it immediately. Closing the map, entering a blocked quest-log layout or deferring secure layout work in combat does not reset it. The icon, settings and `/fw browse` are explicit ways to change it; `/fw find` explicitly opens the panel.
+- The browser remains a child of the map, uses its frame strata, toolbar artwork, native search, native close button and native scrollbar, polished with WoW Forever's antique-gold and dark-bronze palette (warm-gold tinted `CS_HelpTextures` selection/hover states, bronze dividers on the header/coordinate strip/footer, warm-tinted `StoryHeader-BG` section headers, warm-gold scrollbar thumb, and transparent `Media/Icons/*.tga` row icons). The map viewport reserves the column and releases it when hidden. The bottom status area separates result counts and navigation actions.
+- All destination surfaces use `Waypoints:Set`. The optional [Shortest Path Forever API](https://github.com/cjber/shortest-path-forever/blob/main/docs/api.md) (major 2, minor 6+) requests a walking-only journey; the provider renders and maintains the route. TomTom is a waypoint fallback, not terrain pathfinding. The settings preference controls the next destination and `/fw clear` affects only Wayfinder-owned navigation. An incompatible API is never guessed.
+- Live validation checklist: inspect header and footer alignment at multiple UI scales; close/reopen the map and `/reload`; verify icon-only reopening; maximize/minimize with quest log; toggle in combat; select a service in a supported zone with Shortest Path Forever installed; follow a route around an obstacle; replace the destination, clear it, then repeat with only TomTom installed. Check unrelated addon navigation is not cleared by Wayfinder's clear action.
+
+The sections below record the original design and historical implementation phases.
+
 ## 1. Problem
 
 Locations can only be discovered two ways today: hover every pin on the world map, or type a query in the search window. Neither lets a player scan "all flight masters in this zone" or "all bankers nearby" without already knowing a name.
@@ -135,7 +144,7 @@ part of the frame, using the mechanism Blizzard uses for the quest log:
   setting is dropped from saved variables. Section fold markers are separate
   and still work.
 
-Right-button panning is separate from the dock (`MapDrag.lua`). The client's
+Right-button panning is separate from the dock (`MapDrag.lua`). It is experimental and disabled by default; enable **Right drag (experimental)** in Display settings. It is suspended during combat, and unsupported controllers fail closed. The client's
 `MapCanvasScrollControllerMixin` pans on left drag only while the canvas is
 zoomed past its fit scale, and treats right release as navigate-up/zoom-out.
 The addon hooks the controller's mouse down/update/up, tracks the right drag

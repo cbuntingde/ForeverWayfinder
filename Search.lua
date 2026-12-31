@@ -13,8 +13,9 @@ function ns:GetMapName(mapID)
     local name = "Map " .. tostring(mapID)
     if C_Map and C_Map.GetMapInfo then
         local ok, info = pcall(C_Map.GetMapInfo, mapID)
-        if ok and type(info) == "table" and type(info.name) == "string" then
-            name = info.name
+        local mapName = ok and ns.ReadField(info, "name")
+        if ns.ReadableType(mapName, "string") then
+            name = mapName
             self.mapNameCache[mapID] = name
         end
     end
@@ -133,6 +134,7 @@ function ns:SearchEntries(query, categoryFilter, zoneFilter, limit, enabled)
 
     local rows = self:GetIndexedRows()
     local results = {}
+    local capped = false
     for index = 1, #rows do
         local row = rows[index]
         local zoneMatches = zoneFilter == ""
@@ -160,7 +162,7 @@ function ns:SearchEntries(query, categoryFilter, zoneFilter, limit, enabled)
             if not textMatches and query ~= "" then
                 for key in pairs(row.allCategories or {}) do
                     local names = categoryNames[key]
-                    if names and Contains(names.name, query) then
+                    if names and (not enabled or enabled[key] == true) and Contains(names.name, query) then
                         textMatches = true
                         matchedCategory = key
                         break
@@ -170,9 +172,9 @@ function ns:SearchEntries(query, categoryFilter, zoneFilter, limit, enabled)
 
             local categoryMatches = categoryFilter == ""
             if not categoryMatches then
-                for key in pairs(row.categories or {}) do
+                for key in pairs(row.allCategories or {}) do
                     local names = categoryNames[key]
-                    if names and (Contains(names.key, categoryFilter)
+                    if names and (not enabled or enabled[key] == true) and (Contains(names.key, categoryFilter)
                         or Contains(names.name, categoryFilter)) then
                         categoryMatches = true
                         if not matchedCategory then matchedCategory = key end
@@ -182,6 +184,7 @@ function ns:SearchEntries(query, categoryFilter, zoneFilter, limit, enabled)
             end
 
             if textMatches and categoryMatches then
+                if #results >= limit then capped = true; break end
                 results[#results + 1] = {
                     entry = row.entry, node = row.node, mapID = row.mapID, coord = row.coord,
                     mapName = row.mapName, matchedCategory = matchedCategory,
@@ -191,9 +194,8 @@ function ns:SearchEntries(query, categoryFilter, zoneFilter, limit, enabled)
         end
     end
 
-    -- The cache is already in search order; only the per-query limit remains.
-    while #results > limit do results[#results] = nil end
-    return results
+    -- The cache is already sorted, so stop at the first extra match.
+    return results, capped and "capped" or nil
 end
 
 --------------------------------------------------------------------------------------------
@@ -229,7 +231,7 @@ function ns:BrowseEntries(options)
         for key, value in pairs(options.maps) do
             local mapID = key
             if type(key) == "number" and type(value) == "number" then mapID = value end
-            if ns.ClassificationIsPositiveInteger(mapID) then mapScope[mapID] = true end
+            if value ~= false and ns.ClassificationIsPositiveInteger(mapID) then mapScope[mapID] = true end
         end
     end
 
@@ -268,6 +270,7 @@ function ns:BrowseEntries(options)
         end
     end
 
+    local distanceFor = type(options.distanceFor) == "function" and options.distanceFor or nil
     local singleZone = nil
     if mapScope then
         local mapCount = 0
@@ -284,14 +287,14 @@ function ns:BrowseEntries(options)
     for index = 1, #rows do
         local row = rows[index]
         local inScope = not mapScope or mapScope[row.mapID] == true
-        if inScope and (query == "" or Contains(row.searchName, query)
-            or Contains(row.searchSub, query)
-            or Contains(row.searchCategories or "", query)) then
+        if inScope then
+            local textMatches = query == "" or Contains(row.searchName, query) or Contains(row.searchSub, query)
             local cats = row.allCategories
             if type(cats) == "table" then
                 for key in pairs(cats) do
                     local section = sectionByKey[key]
-                    if section then
+                    if section and (textMatches or Contains(ns.ClassificationNormalizeText(section.name), query)
+                        or Contains(ns.ClassificationNormalizeText(key), query)) then
                         section.rowCount = section.rowCount + 1
                         local node = row.node
                         if not section.nodes[node] then
@@ -314,13 +317,14 @@ function ns:BrowseEntries(options)
                         end
                         -- Within one map the cache order already equals the
                         -- display order, so only the capped rows need tables.
-                        if not singleZone or #section.rows < limit then
+                        if distanceFor or not singleZone or #section.rows < limit then
                             section.rows[#section.rows + 1] = {
                                 key = key, mapID = row.mapID, coord = row.coord,
                                 node = row.node, entry = row.entry,
                                 name = row.name, sub = row.sub, title = row.title,
                                 zoneName = row.mapName,
                                 sortName = row.searchName, sortSub = row.searchSub,
+                                distance = distanceFor and distanceFor(row) or nil,
                             }
                         end
                     end
@@ -330,7 +334,10 @@ function ns:BrowseEntries(options)
     end
 
     local function LessRow(a, b)
-        if a.zoneName ~= b.zoneName then return a.zoneName < b.zoneName end
+        if distanceFor then
+            local ad, bd = a.distance or math.huge, b.distance or math.huge
+            if ad ~= bd then return ad < bd end
+        elseif a.zoneName ~= b.zoneName then return a.zoneName < b.zoneName end
         if a.sortName ~= b.sortName then return a.sortName < b.sortName end
         if a.sortSub ~= b.sortSub then return a.sortSub < b.sortSub end
         if a.mapID ~= b.mapID then return a.mapID < b.mapID end
@@ -341,7 +348,7 @@ function ns:BrowseEntries(options)
     local shown, capped = 0, false
     for index = 1, #sections do
         local section = sections[index]
-        if not singleZone then
+        if distanceFor or not singleZone then
             table.sort(section.rows, LessRow)
             if #section.rows > limit then
                 for rowIndex = #section.rows, limit + 1, -1 do section.rows[rowIndex] = nil end
@@ -380,30 +387,9 @@ end
 -- when present (protected in combat), otherwise show the frame and set the map.
 function ns:FocusMap(mapID)
     if not ns.ClassificationIsPositiveInteger(mapID) then return false end
-    if C_Map and type(C_Map.OpenWorldMap) == "function" then
-        if InCombatLockdown and InCombatLockdown() then
-            ns:Print("Cannot open the map during combat.")
-            return false
-        end
-        local ok = pcall(C_Map.OpenWorldMap, mapID)
-        if ok then return true end
-    end
-    if WorldMapFrame and type(WorldMapFrame.SetMapID) == "function" then
-        if InCombatLockdown and InCombatLockdown() then
-            ns:Print("Cannot open the map during combat.")
-            return false
-        end
-        if not WorldMapFrame:IsShown() then
-            if not pcall(WorldMapFrame.Show, WorldMapFrame) then
-                ns:Print("Cannot open the world map right now.")
-                return false
-            end
-        end
-        local ok = pcall(WorldMapFrame.SetMapID, WorldMapFrame, mapID)
-        if ok then return true end
-    end
-    ns:Print("This client does not expose world-map selection from addons.")
-    return false
+    local ok, reason = self.MapCompatibility:Open(mapID)
+    if not ok then self:Print(reason) end
+    return ok
 end
 
 function ns:CreateSearchUI()
@@ -453,7 +439,7 @@ function ns:CreateSearchUI()
     frame.zoneInput:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 
     local hint = Journal.Body(frame, 11,
-        "Search covers the categories enabled in the Wayfinder settings. The name box also matches a category such as \"auctioneer\". Right-click a result to set a waypoint.",
+        "Search covers the categories enabled in the Wayfinder settings. The name box also matches a category such as \"auctioneer\". Right-click a result to navigate.",
         ns.Colors.textMuted, "LEFT")
     hint:SetPoint("TOPLEFT", 24, -126)
     hint:SetWidth(SEARCH_WIDTH - 48)
@@ -494,12 +480,17 @@ function ns:CreateSearchUI()
         local generation = frame.searchGeneration
         local function run()
             if not frame:IsShown() or generation ~= frame.searchGeneration then return end
+            if ns.blocked or not ns.ready then
+                for _, row in ipairs(frame.resultRows) do row.result = nil; row:Hide() end
+                frame.content:SetHeight(1)
+            end
             if ns.blocked then
                 frame.status:SetText("|cffff5555Disabled:|r " .. ns.blocked)
                 return
             end
             if not ns.ready then
-                frame.status:SetText("Index is still loading. Search will be available when indexing completes.")
+                frame.status:SetText(ns.lastScan and ns.lastScan.state == "failed" and
+                    "Indexing failed. See /fw status or retry." or "Index is still loading. Search will be available when indexing completes.")
                 return
             end
 
@@ -527,7 +518,7 @@ function ns:CreateSearchUI()
                     row:SetScript("OnEnter", function(self) self.background:SetAlpha(1) end)
                     row:SetScript("OnLeave", function(self) self.background:SetAlpha(0) end)
                     row:SetScript("OnClick", function(self, button)
-                        if not self.result then return end
+                        if not ns.ready or not self.result or ns:GetNode(self.result.mapID, self.result.coord) ~= self.result.node then return end
                         if button == "RightButton" then
                             SetWaypoint(self.result)
                         else
@@ -567,7 +558,7 @@ function ns:CreateSearchUI()
             else
                 frame.status:SetFormattedText("%d result%s%s", #results,
                     #results == 1 and "" or "s",
-                    #results == RESULT_LIMIT and (" · showing first " .. RESULT_LIMIT) or "")
+                    reason == "capped" and (" · showing first " .. RESULT_LIMIT) or "")
             end
         end
 

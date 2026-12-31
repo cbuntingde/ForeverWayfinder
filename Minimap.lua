@@ -1,14 +1,22 @@
 local ADDON, ns = ...
 
+local Atan2 = math.atan2 or function(y, x)
+    if x > 0 then return math.atan(y / x) end
+    if x < 0 then return math.atan(y / x) + (y >= 0 and math.pi or -math.pi) end
+    if y ~= 0 then return y > 0 and math.pi / 2 or -math.pi / 2 end
+    return 0
+end
+
 -- The minimap's offsets are expressed in the coordinate space of its parent,
 -- so the raw cursor position is converted into that space before the two are
 -- compared. GetCursorPosition is not affected by the UI scale, the frame
 -- offsets are.
 local function CursorPosition()
-    local parent = (Minimap and Minimap.GetParent and Minimap:GetParent()) or UIParent
-    local scale = parent and parent.GetEffectiveScale and parent:GetEffectiveScale() or 1
-    if type(scale) ~= "number" or scale == 0 then scale = 1 end
+    local map = Minimap or UIParent
+    local scale = map and map.GetEffectiveScale and map:GetEffectiveScale() or 1
+    if not ns.ClassificationIsFiniteNumber(scale) or scale <= 0 then return nil, nil end
     local x, y = GetCursorPosition()
+    if not ns.ClassificationIsFiniteNumber(x) or not ns.ClassificationIsFiniteNumber(y) then return nil, nil end
     return x / scale, y / scale
 end
 
@@ -16,8 +24,10 @@ function ns:UpdateMinimapButtonPosition()
     local button = self.minimapButton
     if not button then return end
 
+    if self.MapCompatibility:InCombat() then self.mapRefreshDeferred = true; return end
     local angle = math.rad(self.db.minimapAngle or 220)
-    local radius = (Minimap:GetWidth() or 140) * 0.55 + 4
+    local width = Minimap:GetWidth()
+    local radius = (ns.ClassificationIsFiniteNumber(width) and width > 0 and width or 140) * 0.55 + 4
 
     button:ClearAllPoints()
     button:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
@@ -27,13 +37,14 @@ function ns:UpdateMinimapButton()
     local button = self.minimapButton
     if not button then return end
 
+    if self.MapCompatibility:InCombat() then self.mapRefreshDeferred = true; return end
     button:SetShown(self.db.showMinimapButton ~= false)
     button.icon:SetDesaturated(not self.db.enabled or not self.db.showMinimap)
     self:UpdateMinimapButtonPosition()
 end
 
 function ns:CreateMinimapButton()
-    if self.minimapButton then return end
+    if self.minimapButton or not Minimap then return end
 
     local button = CreateFrame("Button", "ForeverWayfinderMinimapButton", Minimap)
     button:SetSize(32, 32)
@@ -59,7 +70,9 @@ function ns:CreateMinimapButton()
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Forever Wayfinder", 1.00, 0.82, 0.00)
-        if ns.ready then
+        if ns.blocked then
+            GameTooltip:AddLine("Unavailable: " .. ns.blocked, 1, 0.45, 0.45, true)
+        elseif ns.ready then
             GameTooltip:AddLine(("%d pins across %d maps"):format(ns.stat.nodes, ns.stat.mapCount), 0.70, 0.67, 0.60)
         else
             GameTooltip:AddLine("Indexing NPC data...", 0.70, 0.67, 0.60)
@@ -81,13 +94,18 @@ function ns:CreateMinimapButton()
 
     button:SetScript("OnMouseDown", function(self, mouseButton)
         if mouseButton ~= "LeftButton" then return end
-        self.dragging = true
-        self.dragMoved = false
+        if ns.MapCompatibility:InCombat() then
+            self.dragging, self.dragMoved = false, false
+            return
+        end
         self.dragStartX, self.dragStartY = CursorPosition()
+        self.dragging = self.dragStartX ~= nil
+        self.dragMoved = false
     end)
 
     button:SetScript("OnUpdate", function(self)
         if not self.dragging then return end
+        if ns.MapCompatibility:InCombat() then self.dragging = false; self.dragMoved = true; return end
         -- The button does not own the mouse during the drag, so a release
         -- outside it is delivered elsewhere and OnMouseUp never runs. The
         -- real button state is the only reliable end-of-drag signal.
@@ -99,7 +117,8 @@ function ns:CreateMinimapButton()
 
         local cursorX, cursorY = CursorPosition()
         local minimapX, minimapY = Minimap:GetCenter()
-        if not minimapX then return end
+        if not ns.ClassificationIsFiniteNumber(cursorX) or not ns.ClassificationIsFiniteNumber(cursorY)
+            or not ns.ClassificationIsFiniteNumber(minimapX) or not ns.ClassificationIsFiniteNumber(minimapY) then return end
 
         local deltaX, deltaY = cursorX - minimapX, cursorY - minimapY
         if not self.dragMoved then
@@ -111,7 +130,7 @@ function ns:CreateMinimapButton()
         end
 
         if self.dragMoved then
-            ns.db.minimapAngle = math.deg(math.atan2(deltaY, deltaX))
+            ns.db.minimapAngle = math.deg(Atan2(deltaY, deltaX))
             ns:UpdateMinimapButtonPosition()
         end
     end)

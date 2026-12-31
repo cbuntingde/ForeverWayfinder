@@ -12,9 +12,9 @@ function ns:GetParentChain(mapID)
     if not (C_Map and type(C_Map.GetMapInfo) == "function") then return parents end
     for _ = 1, 4 do
         local ok, info = pcall(C_Map.GetMapInfo, current)
-        if not ok or type(info) ~= "table" then break end
-        local parent = info.parentMapID
-        if not parent or parent == 0 or parent == current then break end
+        if not ok or not ns.ReadableType(info, "table") then break end
+        local parent = ns.ReadField(info, "parentMapID")
+        if not ns.ClassificationIsPositiveInteger(parent) or parent == current then break end
         parents[#parents + 1] = parent
         current = parent
     end
@@ -33,10 +33,10 @@ function ns:GetDescendantMaps(mapID)
     local function walk(id, depth)
         if depth > 3 then return end
         local ok, children = pcall(C_Map.GetMapChildrenInfo, id)
-        if not ok or type(children) ~= "table" then return end
+        if not ok or not ns.ReadableType(children, "table") then return end
         for index = 1, #children do
-            local childID = children[index].mapID
-            if childID and not seen[childID] then
+            local childID = ns.ReadField(ns.ReadField(children, index), "mapID")
+            if ns.ClassificationIsPositiveInteger(childID) and not seen[childID] then
                 seen[childID] = true
                 if self.index[childID] then
                     maps[#maps + 1] = childID
@@ -56,7 +56,7 @@ function ns:GetMapsFor(uiMapID, minimap)
         local mapType
         if C_Map and type(C_Map.GetMapInfo) == "function" then
             local ok, info = pcall(C_Map.GetMapInfo, uiMapID)
-            if ok and type(info) == "table" then mapType = info.mapType end
+            if ok then mapType = ns.ReadField(info, "mapType") end
         end
         local isContinent = Enum and Enum.UIMapType and
             (mapType == Enum.UIMapType.Continent or mapType == Enum.UIMapType.World)
@@ -95,10 +95,11 @@ end
 --------------------------------------------------------------------------------------------
 
 function ns:MakeNodeIterator(maps)
-    local state = { maps = maps, mapIndex = 0, mapID = nil, nodes = nil }
+    local state = { maps = maps, mapIndex = 0, mapID = nil, nodes = nil, owner = self.index }
     local scale = self.db.pinScale or 1.0
 
     local function iterate(data, coord)
+        if not ns.ready or data.owner ~= ns.index or not ns.db.enabled then return end
         while true do
             -- Only advance to the next map once the current map's nodes are
             -- exhausted; a node without an icon must keep scanning this map.
@@ -106,8 +107,9 @@ function ns:MakeNodeIterator(maps)
                 data.mapIndex = data.mapIndex + 1
                 data.mapID = data.maps[data.mapIndex]
                 if not data.mapID then return end
-                data.nodes = ns.index[data.mapID]
+                data.nodes = data.owner[data.mapID]
                 coord = nil
+                if not data.nodes then return end
             end
 
             local node
@@ -148,8 +150,9 @@ function handler:GetNodes2(uiMapID, minimap)
 end
 
 function handler:OnEnter(uiMapID, coord)
+    if not ns.ready or not ns.db.enabled then return end
     local node = ns:GetNode(uiMapID, coord)
-    if not node then return end
+    if not node or not ns:GetNodeIcon(node) then return end
 
     if GameTooltip_SetDefaultAnchor then
         GameTooltip_SetDefaultAnchor(GameTooltip, UIParent)
@@ -159,7 +162,11 @@ function handler:OnEnter(uiMapID, coord)
         GameTooltip:SetOwner(UIParent or WorldMapFrame, "ANCHOR_CURSOR")
     end
 
-    local first = node.entries[1]
+    local visible = {}
+    for _, entry in ipairs(node.entries) do
+        if ns:IsEntryVisible(entry, node) then visible[#visible + 1] = entry end
+    end
+    local first = visible[1]
     if first then
         GameTooltip:AddLine(first.name, 1.00, 0.82, 0.00)
         if first.sub and first.sub ~= "" then
@@ -172,16 +179,16 @@ function handler:OnEnter(uiMapID, coord)
     -- Keep map tooltips compact even when a crowded coordinate contains many NPCs.
     -- The search window remains the complete discovery surface for every indexed entry.
     local tooltipLimit = 12
-    local lastVisible = math.min(#node.entries, tooltipLimit)
+    local lastVisible = math.min(#visible, tooltipLimit)
     for index = 2, lastVisible do
-        local entry = node.entries[index]
+        local entry = visible[index]
         local text = entry.name
         if entry.sub and entry.sub ~= "" then
             text = text .. " - " .. entry.sub
         end
         GameTooltip:AddLine(text, 0.86, 0.83, 0.74)
     end
-    local remaining = #node.entries - lastVisible
+    local remaining = #visible - lastVisible
     if remaining > 0 then
         GameTooltip:AddLine(("%d more locations — use /fw search"):format(remaining),
             0.62, 0.59, 0.52)
@@ -195,9 +202,9 @@ function handler:OnEnter(uiMapID, coord)
 
     GameTooltip:AddLine(("Coordinates: %.1f, %.1f"):format(node.x * 100, node.y * 100), 0.55, 0.55, 0.50)
     if ns.Waypoints:IsAvailable() then
-        GameTooltip:AddLine("Right-click to set a waypoint", 0.45, 0.78, 0.45)
+        GameTooltip:AddLine("Right-click to navigate", 0.45, 0.78, 0.45)
     end
-    if ns:GetDungeonMapID(ns.FindEntrance(node)) then
+    if ns:GetDungeonMapID(ns.FindEntrance(node, ns.db.categories)) then
         GameTooltip:AddLine("Left-click to open the dungeon map", 0.55, 0.70, 1.00)
     end
 
@@ -211,20 +218,29 @@ end
 function handler:OnClick(button, down, uiMapID, coord)
     if down then return end
 
+    if not ns.ready or not ns.db.enabled then return end
     local node = ns:GetNode(uiMapID, coord)
-    if not node then return end
+    if not node or not ns:GetNodeIcon(node) then return end
 
     if button == "RightButton" then
         local ok, reason = ns.Waypoints:Set(uiMapID, node.x, node.y, ns:GetNodeTitle(node))
         if not ok then ns:Print(reason) end
     elseif button == "LeftButton" then
-        local entrance = ns.FindEntrance and ns.FindEntrance(node)
+        local entrance = ns.FindEntrance and ns.FindEntrance(node, ns.db.categories)
         if entrance then ns:OpenDungeonMap(entrance) end
     end
 end
 
 function ns:RegisterHandyNotes()
-    if self.registered then return end
+    if self.registered then
+        if self.registeredProvider == HandyNotes then return true end
+        return false, "HandyNotes provider changed; reload required."
+    end
+
+    -- Installed HandyNotes rejects duplicate registrations and registers in several steps.
+    if type(HandyNotes.plugins) == "table" and HandyNotes.plugins[self.PLUGIN] ~= nil then
+        return false, "HandyNotes plugin registration already exists; reload required."
+    end
 
     local options = {
         type = "toggle",
@@ -239,11 +255,11 @@ function ns:RegisterHandyNotes()
     }
 
     local ok, err = pcall(HandyNotes.RegisterPluginDB, HandyNotes, self.PLUGIN, handler, options)
-    if not ok then
-        self.blocked = "HandyNotes rejected the plugin registration: " .. tostring(err)
-        self:Print("Disabled: " .. self.blocked)
-        return
+    if not ok or err == false then
+        return false, "HandyNotes rejected the plugin registration: " .. tostring(err)
     end
 
     self.registered = true
+    self.registeredProvider = HandyNotes
+    return true
 end

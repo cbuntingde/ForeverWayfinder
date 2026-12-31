@@ -24,6 +24,7 @@ end
 
 local ns = {}
 loadModule("Classification.lua")("ForeverWayfinder", ns)
+loadModule("MapCompatibility.lua")("ForeverWayfinder", ns)
 loadModule("Location.lua")("ForeverWayfinder", ns)
 loadModule("Travel.lua")("ForeverWayfinder", ns)
 
@@ -123,6 +124,36 @@ C_Map = nil
 GetZoneText = function() return nil end
 GetSubZoneText = function() return nil end
 eq("no C_Map format", ns.Location:Format(ns.Location:Read(), true), "Location unavailable")
+
+-- Mock access predicates model rejected values, not native Secret Values.
+local restricted = {}
+issecretvalue = function(value) return value == restricted or value == 12345 or value == "hidden" end
+eq("restricted numeric value rejected", ns.ClassificationIsFiniteNumber(12345), false)
+eq("restricted string rejected", ns.ClassificationNormalizeText("hidden"), "")
+C_Map = {
+    GetBestMapForUnit = function() return 1415 end,
+    GetPlayerMapPosition = function() return { x = restricted, y = 0.5 } end,
+    GetMapInfo = function() return { name = "hidden" } end,
+}
+GetZoneText = function() return "hidden" end
+GetSubZoneText = function() return restricted end
+local opaque = ns.Location:Read()
+eq("restricted position unavailable", opaque.x, nil)
+eq("restricted zone unavailable", opaque.zoneName, nil)
+eq("restricted subzone unavailable", opaque.subZone, nil)
+eq("restricted distance unavailable", ns.Location:FormatDistance(12345), nil)
+C_Map.GetPlayerMapPosition = function()
+    return { x = 0.5, y = 0.5, GetXY = function() return restricted, restricted end }
+end
+eq("restricted vector accessor does not fall back to fields", ns.Location:Read().x, nil)
+C_Map.GetPlayerMapPosition = function() return setmetatable({}, { __index = function() error("opaque") end }) end
+eq("inaccessible vector field is unavailable", ns.Location:Read().x, nil)
+canaccessvalue = function(value) return value ~= 29 end
+eq("inaccessible numeric value rejected", ns.ClassificationIsFiniteNumber(29), false)
+canaccessvalue = function() error("predicate failed") end
+eq("failed predicate fails closed", ns.ClassificationIsFiniteNumber(42), false)
+issecretvalue, canaccessvalue = nil, nil
+C_Map = nil
 
 -- Travel --------------------------------------------------------------------
 
@@ -270,6 +301,15 @@ eq("FindEntrance returns the entrance", foundEntrance and foundEntrance.instance
 eq("FindEntrance ignores ordinary nodes", ns.FindEntrance({ entries = { { kind = "npc", id = 1 } } }), nil)
 
 local openedMap
+local secureCalls = 0
+securecallfunction = function(fn, ...)
+    secureCalls = secureCalls + 1
+    return fn(...)
+end
+WorldMapFrame = {
+    IsShown = function() return openedMap ~= nil end,
+    GetMapID = function() return openedMap end,
+}
 ns.instanceToArea = { [33] = 209 }
 ns.areaToMap = { [209] = 310 }
 C_Map = {
@@ -278,6 +318,27 @@ C_Map = {
 }
 eq("OpenDungeonMap opens the instance", ns:OpenDungeonMap({ instanceID = 33 }), true)
 eq("OpenDungeonMap uses the UI map ID", openedMap, 310)
+eq("native opener uses secure-call capability", secureCalls, 1)
+local opener = C_Map.OpenWorldMap
+openedMap = nil
+C_Map.OpenWorldMap = function() return nil end
+eq("successful call without display is failure", ns.MapCompatibility:Open(310), false)
+C_Map.OpenWorldMap = function() openedMap = 311 end
+eq("wrong map is not success", ns.MapCompatibility:Open(310), false)
+C_Map.OpenWorldMap = function() error("restricted") end
+eq("native restriction produces failure", ns.MapCompatibility:Open(310), false)
+C_Map.OpenWorldMap = opener
+local dispatch = securecallfunction
+securecallfunction = nil
+eq("missing secure opener is a manual fallback", ns.MapCompatibility:Open(310), false)
+eq("already displayed map needs no opener", ns.MapCompatibility:Open(311), true)
+securecallfunction = dispatch
+Enum = { InputDeviceInterfaceType = { Gamepad = 2 } }
+C_InputInterfaceStyle = { GetCurrentStyle = function() return 2 end }
+eq("gamepad opening requires manual interaction", ns.MapCompatibility:Open(310), false)
+eq("already displayed gamepad map can be used", ns.MapCompatibility:Open(311), true)
+Enum, C_InputInterfaceStyle = nil, nil
+openedMap = 310
 
 InCombatLockdown = function() return true end
 eq("OpenDungeonMap refuses combat", ns:OpenDungeonMap({ instanceID = 33 }), false)
@@ -289,10 +350,109 @@ eq("OpenDungeonMap refuses a map from a different instance", ns:OpenDungeonMap({
 eq("OpenDungeonMap reports a missing map", ns:OpenDungeonMap({ instanceID = 2959 }), false)
 eq("OpenDungeonMap leaves the map alone in both cases", openedMap, nil)
 
+securecallfunction = nil
 C_Map = savedMap
 InCombatLockdown = savedCombat
 WorldMapFrame = savedFrame
 ns.Print = savedPrint
+
+-- Navigation: only the documented provider contract and Wayfinder ownership.
+loadModule("Waypoints.lua")("ForeverWayfinder", ns)
+ns.db = { walkingRoutes = true }
+local navigation = ns.Waypoints
+local owner = "ForeverWayfinder"
+local route, submitted, refuse, cancelRefuse, adds
+local api = {
+    version = 2, minor = 18,
+    NavigateRoute = function(source, stops, options)
+        submitted = { source = source, stops = stops, options = options }
+        if refuse then return false end
+        route = { owner = source, busy = true, pending = true }
+        return true
+    end,
+    CurrentStop = function(source) return route and route.owner == source and 1 or nil end,
+    JourneyState = function() return route end,
+    Cancel = function(source)
+        if cancelRefuse or not route or route.owner ~= source then return false end
+        route = nil
+        return true
+    end,
+}
+ShortestPathForever = { API = api }
+C_AddOns = { IsAddOnLoaded = function(name) return name == "TomTom" end }
+local foreign = { 1415, 0.1, 0.1, from = "AnotherAddon" }
+TomTom = {
+    waypoints = { [1415] = { foreign } },
+    AddWaypoint = function(self, mapID, x, y, opts)
+        adds = (adds or 0) + 1
+        local uid = { mapID, x, y, from = opts.from, title = opts.title }
+        local map = self.waypoints[mapID] or {}
+        self.waypoints[mapID] = map
+        map[#map + 1] = uid
+        return uid
+    end,
+    RemoveWaypoint = function(self, uid)
+        for key, candidate in pairs(self.waypoints[uid[1]]) do
+            if candidate == uid then self.waypoints[uid[1]][key] = nil end
+        end
+    end,
+}
+eq("route provider detected", navigation:IsAvailable(), true)
+eq("invalid coordinate refused", navigation:Set(1415, -1, 0.5), false)
+eq("invalid coordinate never submitted", submitted, nil)
+eq("walk navigation accepted", navigation:Set(1415, 0.2, 0.3, "Banker"), true)
+eq("route owned by Wayfinder", submitted.source, owner)
+eq("walking only policy", submitted.options.policy, "walking")
+eq("destination map", submitted.stops[1].map, 1415)
+eq("destination title", submitted.stops[1].title, "Banker")
+eq("destination normalized x", submitted.stops[1].x, 0.2)
+eq("does not also add a TomTom waypoint", adds, nil)
+eq("planning status", navigation:GetStatus(), "Planning walking route...")
+route.pending = false
+route.failure = "unreachable"
+eq("route failure status", navigation:GetStatus(), "Walking route unavailable")
+route.failure = nil
+refuse = true
+eq("provider refusal does not fall back silently", navigation:Set(1415, 0.3, 0.4), false)
+eq("previous journey remains owned", navigation:HasWaypoint(), true)
+eq("no TomTom on provider refusal", adds, nil)
+refuse = false
+cancelRefuse = true
+eq("route clear refusal reported", navigation:ClearLast(), false)
+eq("refused clear preserves ownership", navigation:HasWaypoint(), true)
+cancelRefuse = false
+eq("clear owned route", navigation:ClearLast(), true)
+eq("route cleared", navigation:HasWaypoint(), false)
+route = { owner = "OtherAddon", busy = true }
+eq("foreign journey not treated as ours", navigation:HasWaypoint(), false)
+eq("foreign journey not cancelled", navigation:ClearLast(), false)
+eq("foreign journey preserved", route.owner, "OtherAddon")
+api.minor = 5
+eq("old router falls back to real TomTom", navigation:Set(1415, 0.7, 0.6, "Vendor"), true)
+eq("TomTom used once", adds, 1)
+api.minor = 18
+ns.db.walkingRoutes = false
+eq("disabled walking preference uses TomTom", navigation:Set(1415, 0.8, 0.6, "Vendor 2"), true)
+eq("only latest owned TomTom waypoint remains", #navigation:FindWaypoints(), 1)
+eq("TomTom clear succeeds", navigation:ClearLast(), true)
+eq("foreign TomTom pin preserved", TomTom.waypoints[1415][1], foreign)
+eq("foreign journey still preserved", route.owner, "OtherAddon")
+eq("create fallback before switching providers", navigation:Set(1415, 0.9, 0.6, "Vendor 3"), true)
+ns.db.walkingRoutes = true
+eq("routing replaces owned fallback", navigation:Set(1415, 0.6, 0.6, "Trainer"), true)
+eq("owned TomTom fallback removed on successful route", #navigation:FindWaypoints(), 0)
+eq("foreign TomTom pin untouched by provider switch", TomTom.waypoints[1415][1], foreign)
+eq("new walking route can be cleared", navigation:ClearLast(), true)
+ns.db.walkingRoutes = false
+C_AddOns.IsAddOnLoaded = function() return false end
+eq("compatibility shim not used as TomTom-only provider", navigation:IsAvailable(), false)
+ns.db.walkingRoutes = true
+InCombatLockdown = function() return true end
+eq("combat navigation refused", navigation:Set(1415, 0.1, 0.2), false)
+InCombatLockdown = nil
+ShortestPathForever, TomTom, C_AddOns = nil, nil, nil
+eq("missing providers do not error", navigation:IsAvailable(), false)
+eq("missing providers cannot set waypoint", navigation:Set(1415, 0.1, 0.2), false)
 
 print(("%d checks, %d failures"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)

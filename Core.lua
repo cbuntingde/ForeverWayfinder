@@ -5,7 +5,7 @@ ns.PLUGIN = "ForeverWayfinder"
 -- from drifting when the version is bumped.
 ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version"))
     or (GetAddOnMetadata and GetAddOnMetadata(ADDON, "Version"))
-    or "1.13.2"
+    or "1.14.0"
 ns.PREFIX = "|cffd4af37Forever Wayfinder|r"
 
 local floor = math.floor
@@ -577,41 +577,43 @@ end
 -- Categories
 --------------------------------------------------------------------------------------------
 
--- Icons use paths that ship with the Forever client. Service categories lean on the
--- built-in tracking textures so a pin reads at a glance on the world map.
+local ICON_BASE = "Interface\\AddOns\\ForeverWayfinder\\Media\\Icons\\"
+
+-- Bundled transparent 64x64 TGA icons shared by world map pins, minimap pins,
+-- the map sidebar, and the settings window.
 ns.categoryList = {
     -- Services
-    { key = "vendor", group = "services", name = "Vendors", icon = "Interface\\Icons\\INV_Misc_Bag_10" },
-    { key = "repair", group = "services", name = "Repair", icon = "Interface\\Icons\\Trade_BlackSmithing" },
-    { key = "innkeeper", group = "services", name = "Innkeepers", icon = "Interface\\Icons\\INV_Misc_Food_15" },
-    { key = "mailbox", group = "services", name = "Mailboxes", icon = "Interface\\Minimap\\tracking\\mailbox" },
-    { key = "auctioneer", group = "services", name = "Auctioneers", icon = "Interface\\Icons\\INV_Misc_Coin_01" },
-    { key = "banker", group = "services", name = "Bankers", icon = "Interface\\Icons\\INV_Misc_Coin_02" },
-    { key = "stable", group = "services", name = "Stable Masters", icon = "Interface\\Minimap\\tracking\\stablemaster" },
+    { key = "vendor", group = "services", name = "Vendors", icon = ICON_BASE .. "vendor.tga" },
+    { key = "repair", group = "services", name = "Repair", icon = ICON_BASE .. "repair.tga" },
+    { key = "innkeeper", group = "services", name = "Innkeepers", icon = ICON_BASE .. "innkeeper.tga" },
+    { key = "mailbox", group = "services", name = "Mailboxes", icon = ICON_BASE .. "mailbox.tga" },
+    { key = "auctioneer", group = "services", name = "Auctioneers", icon = ICON_BASE .. "auctioneer.tga" },
+    { key = "banker", group = "services", name = "Bankers", icon = ICON_BASE .. "banker.tga" },
+    { key = "stable", group = "services", name = "Stable Masters", icon = ICON_BASE .. "stable.tga" },
 
     -- Travel
-    { key = "flight", group = "travel", name = "Flight Masters", icon = "Interface\\Minimap\\tracking\\flightmaster" },
-    { key = "dungeon", group = "travel", name = "Dungeons", icon = "Interface\\Icons\\INV_Misc_Key_13" },
-    { key = "raid", group = "travel", name = "Raids", icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01" },
-    { key = "boat", group = "travel", name = "Boats & Zeppelins", icon = "Interface\\Icons\\INV_Misc_Spyglass_02" },
+    { key = "flight", group = "travel", name = "Flight Masters", icon = ICON_BASE .. "flight.tga" },
+    { key = "dungeon", group = "travel", name = "Dungeons", icon = ICON_BASE .. "dungeon.tga" },
+    { key = "raid", group = "travel", name = "Raids", icon = ICON_BASE .. "raid.tga" },
+    { key = "boat", group = "travel", name = "Boats & Zeppelins", icon = ICON_BASE .. "boat.tga" },
 
     -- Trainers
-    { key = "classTrainer", group = "trainers", name = "Class Trainers", icon = "Interface\\Minimap\\tracking\\class" },
-    { key = "portal", group = "trainers", name = "Portal Trainers", icon = "Interface\\Minimap\\vehicle-alliancemageportal" },
-    { key = "weapon", group = "trainers", name = "Weapon Masters", icon = "Interface\\Icons\\INV_Sword_04" },
-    { key = "pet", group = "trainers", name = "Battle Pet Trainers", icon = "Interface\\Icons\\Ability_Hunter_BeastCall" },
-    { key = "otherTrainer", group = "trainers", name = "Other Trainers", icon = "Interface\\Icons\\INV_Misc_Book_11" },
+    { key = "classTrainer", group = "trainers", name = "Class Trainers", icon = ICON_BASE .. "classTrainer.tga" },
+    { key = "portal", group = "trainers", name = "Portal Trainers", icon = ICON_BASE .. "portal.tga" },
+    { key = "weapon", group = "trainers", name = "Weapon Masters", icon = ICON_BASE .. "weapon.tga" },
+    { key = "pet", group = "trainers", name = "Battle Pet Trainers", icon = ICON_BASE .. "pet.tga" },
+    { key = "otherTrainer", group = "trainers", name = "Other Trainers", icon = ICON_BASE .. "otherTrainer.tga" },
 
     -- Profession trainers keep their own group so they can be filtered apart
     -- from class, portal and battle pet trainers.
-    { key = "profession", group = "professions", name = "Profession Trainers", icon = "Interface\\Minimap\\tracking\\profession" },
+    { key = "profession", group = "professions", name = "Profession Trainers", icon = ICON_BASE .. "profession.tga" },
 
     -- Other points of interest
-    { key = "spirit", group = "other", name = "Spirit Healers", icon = "Interface\\raidframe\\raid-icon-rez" },
-    { key = "battlemaster", group = "other", name = "Battlemasters", icon = "Interface\\Icons\\INV_Banner_02" },
-    { key = "barber", group = "other", name = "Barbers", icon = "Interface\\Icons\\INV_Misc_Comb_01" },
-    { key = "transmog", group = "other", name = "Transmogrifiers", icon = "Interface\\Minimap\\tracking\\transmogrifier" },
-    { key = "tabard", group = "other", name = "Tabard Designers", icon = "Interface\\Icons\\INV_Shirt_GuildTabard_01" },
+    { key = "spirit", group = "other", name = "Spirit Healers", icon = ICON_BASE .. "spirit.tga" },
+    { key = "battlemaster", group = "other", name = "Battlemasters", icon = ICON_BASE .. "battlemaster.tga" },
+    { key = "barber", group = "other", name = "Barbers", icon = ICON_BASE .. "barber.tga" },
+    { key = "transmog", group = "other", name = "Transmogrifiers", icon = ICON_BASE .. "transmog.tga" },
+    { key = "tabard", group = "other", name = "Tabard Designers", icon = ICON_BASE .. "tabard.tga" },
 }
 
 ns.categoryByKey = {}
@@ -721,11 +723,13 @@ ns.defaults = {
     minimapAngle = 220,
     showMinimapButton = true,
     browserEnabled = true,
+    walkingRoutes = true,
     browserMode = "map",
     browserGroup = "all",
     browserCoords = true,
     browserNearMe = false,
     stitchWorld = false,
+    rightDrag = false,
 }
 
 --------------------------------------------------------------------------------------------
@@ -841,12 +845,21 @@ function ns:GetNodeIcon(node)
     return nil
 end
 
-function ns:GetNodeTitle(node)
-    local entry = node.entries[1]
-    if not entry then return "Service NPC" end
-    if entry.sub and entry.sub ~= "" then
-        return entry.name .. " - " .. entry.sub
+function ns:IsEntryVisible(entry, node)
+    local cats = entry.categories or node.cats or {}
+    for key, enabled in pairs(cats) do
+        if enabled and self.db.categories[key] then return true end
     end
+    return false
+end
+
+function ns:GetNodeTitle(node)
+    local entry
+    for _, candidate in ipairs(node.entries) do
+        if self:IsEntryVisible(candidate, node) then entry = candidate; break end
+    end
+    if not entry then return "Service location" end
+    if entry.sub and entry.sub ~= "" then return entry.name .. " - " .. entry.sub end
     return entry.name
 end
 
@@ -891,22 +904,43 @@ function ns:ValidateSavedPosition(position)
     }
 end
 
+ns.DB_SCHEMA_VERSION = 2
+
 function ns:InitDB()
     if type(ForeverWayfinderDB) ~= "table" then ForeverWayfinderDB = {} end
     local db = ForeverWayfinderDB
-    -- The old flag was inverted; move the user's choice to the positive name
-    -- before the defaults are filled in.
-    if type(db.hideMinimapButton) == "boolean" then
-        db.showMinimapButton = not db.hideMinimapButton
+    local version = db.schemaVersion
+    if type(version) ~= "number" or version < 0 or version ~= math.floor(version) or version == math.huge then version = 0 end
+    self.futureDBVersion = version > self.DB_SCHEMA_VERSION and version or nil
+    if self.futureDBVersion then
+        -- A downgrade must never rewrite data owned by a newer version.
+        local session = {}
+        for key in pairs(self.defaults) do session[key] = db[key] end
+        session.browserCategory = db.browserCategory
+        session.uiPosition = db.uiPosition
+        session.categories = {}
+        if type(db.categories) == "table" then
+            for key in pairs(self.defaultCategories) do session.categories[key] = db.categories[key] end
+        end
+        db = session
+    else
+        if version < 1 and type(db.hideMinimapButton) == "boolean" and type(db.showMinimapButton) ~= "boolean" then
+            db.showMinimapButton = not db.hideMinimapButton
+        end
+        if version < 2 then
+            db.browserPosition = nil
+            db.browserCollapsed = nil
+        end
         db.hideMinimapButton = nil
     end
+    db.schemaVersion = self.DB_SCHEMA_VERSION
     self:CopyDefaults(db, self.defaults)
     if type(db.categories) ~= "table" then db.categories = {} end
     self:CopyDefaults(db.categories, self.defaultCategories)
 
     local booleanKeys = { "enabled", "showWorldMap", "showMinimap", "showOnContinent",
         "factionFilter", "showMinimapButton", "browserEnabled",
-        "browserCoords", "browserNearMe", "stitchWorld" }
+        "browserCoords", "browserNearMe", "stitchWorld", "walkingRoutes", "rightDrag" }
     for i = 1, #booleanKeys do
         local key = booleanKeys[i]
         if type(db[key]) ~= "boolean" then db[key] = self.defaults[key] end
@@ -955,13 +989,14 @@ function ns:ResetSettings()
         end
     end
     self:CopyDefaults(db, self.defaults)
+    db.schemaVersion = self.DB_SCHEMA_VERSION
     db.categories = {}
     self:CopyDefaults(db.categories, self.defaultCategories)
+    if self.Stitch then self.Stitch:SetEnabled(db.stitchWorld) end
     self:Refresh()
     if self.UpdateUI then self:UpdateUI() end
     if self.browser and self.browser.ApplyLayout then
-        self.browser:ApplyLayout()
-        if self.browser.ApplyReservation then self.browser:ApplyReservation() end
+        self.browser:AutoShow()
     end
     -- Reset can change the browser group and sort order; restyle the chips
     -- and re-render so the panel never shows pre-reset state.
@@ -977,28 +1012,35 @@ end
 --------------------------------------------------------------------------------------------
 
 function ns:CheckDependencies()
-    local lib = _G.LibQuestieDB
-    if not lib then
-        return false, "QuestieDB is not loaded."
+    local lib, reason
+    if type(GetLibQuestieDB) == "function" then
+        local ok, result, message = pcall(GetLibQuestieDB, 4, ADDON)
+        if not ok then return false, "QuestieDB initialization failed: " .. tostring(result) end
+        lib, reason = result, message
+    else
+        lib = _G.LibQuestieDB
+        if type(lib) ~= "table" or type(lib.RequireContract) ~= "function" then
+            return false, "QuestieDB public API is unavailable. Update QuestieDB."
+        end
+        local callOK, accepted, message = pcall(lib.RequireContract, 4, ADDON)
+        if not callOK or not accepted then return false, tostring(message or "QuestieDB contract mismatch.") end
     end
-    if type(lib.RequireContract) ~= "function" then
-        return false, "QuestieDB is missing the public API. Update QuestieDB."
+    if type(lib) ~= "table" then return false, reason or "QuestieDB contract mismatch." end
+    local candidate = { questieDB = lib, npcDB = lib.Npc or NpcDB, objectDB = lib.Object or ObjectDB }
+    for _, provider in ipairs({ candidate.npcDB or false, candidate.objectDB or false }) do
+        if type(provider) ~= "table" or type(provider.GetAllIds) ~= "function"
+            or type(provider.Get) ~= "function" or type(provider.GetRaw) ~= "function" then
+            return false, "QuestieDB entity API is incomplete."
+        end
     end
+    if type(candidate.npcDB.GetAll) ~= "function" then return false, "QuestieDB NPC bulk API is missing." end
 
-    local ok, message = lib.RequireContract(4)
-    if not ok then
-        return false, message or "QuestieDB contract mismatch."
-    end
-
-    if not NpcDB or not ObjectDB then
-        return false, "QuestieDB did not expose NpcDB/ObjectDB."
-    end
-    if not HandyNotes or not HandyNotes.RegisterPluginDB then
+    if type(HandyNotes) ~= "table" or type(HandyNotes.RegisterPluginDB) ~= "function" then
         return false, "HandyNotes is not loaded."
     end
 
     if self.BuildZoneMap then
-        local callOk, zonesOk, zoneMessage = pcall(self.BuildZoneMap, self)
+        local callOk, zonesOk, zoneMessage = pcall(self.BuildZoneMap, candidate)
         if not callOk then
             return false, "QuestieDB zone map initialization failed: " .. tostring(zonesOk)
         end
@@ -1007,6 +1049,9 @@ function ns:CheckDependencies()
         end
     end
 
+    for _, key in ipairs({ "questieDB", "npcDB", "objectDB", "areaToMap", "suppressedAreas", "instanceToArea", "factionTemplates" }) do
+        self[key] = candidate[key]
+    end
     return true
 end
 
@@ -1014,20 +1059,44 @@ end
 -- Refresh
 --------------------------------------------------------------------------------------------
 
-function ns:Refresh()
-    if self.blocked then return end
+function ns:RefreshSurface(name, callback, ...)
+    self.surfaceErrors = self.surfaceErrors or {}
+    local ok, err = pcall(callback, ...)
+    if ok then self.surfaceErrors[name] = nil
+    else self.surfaceErrors[name] = tostring(err) end
+    return ok
+end
 
-    if HandyNotes and HandyNotes.UpdatePluginMap then
-        HandyNotes:UpdatePluginMap(nil, self.PLUGIN)
+function ns:Refresh()
+    if not self.blocked and self.MapCompatibility:InCombat() then
+        self.mapRefreshDeferred = true
+    elseif not self.blocked and HandyNotes and type(HandyNotes.UpdatePluginMap) == "function" and not self.pinRefreshPending then
+        self.pinRefreshPending = true
+        local function UpdatePins()
+            self.pinRefreshPending = false
+            if self.blocked then return end
+            if self.MapCompatibility:InCombat() then self.mapRefreshDeferred = true; return end
+            local ok, err = pcall(HandyNotes.UpdatePluginMap, HandyNotes, nil, self.PLUGIN)
+            self.lastPinRefreshError = not ok and tostring(err) or nil
+        end
+        if C_Timer and C_Timer.After then C_Timer.After(0.1, UpdatePins) else UpdatePins() end
     end
-    if self.UpdateMinimapButton then
-        self:UpdateMinimapButton()
+    if self.UpdateMinimapButton and not self.MapCompatibility:InCombat() then
+        self:RefreshSurface("UpdateMinimapButton", self.UpdateMinimapButton, self)
     end
     if self.UpdateUIStatus then
-        self:UpdateUIStatus()
+        self:RefreshSurface("UpdateUIStatus", self.UpdateUIStatus, self)
     end
     if self.browser then
-        self.browser:ScheduleRefresh(0)
+        self:RefreshSurface("BrowserRefresh", self.browser.ScheduleRefresh, self.browser, 0)
+    end
+    if self.RefreshSearchResults then self:RefreshSurface("RefreshSearchResults", self.RefreshSearchResults, self) end
+end
+
+function ns:FlushMapRefresh()
+    if self.mapRefreshDeferred and not self.MapCompatibility:InCombat() then
+        self.mapRefreshDeferred = nil
+        self:Refresh()
     end
 end
 
@@ -1044,7 +1113,7 @@ local function PrintHelp()
     ns:Print("  /fw search - search locations by name, category, or zone")
     ns:Print("  /fw browse - open or close the world map location browser (this map or all zones)")
     ns:Print("  /fw find [text] - open the map and focus the location filter")
-    ns:Print("  /fw clear - clear the last Forever Wayfinder waypoint")
+    ns:Print("  /fw clear - clear Forever Wayfinder navigation")
     ns:Print("  /fw status - show index statistics")
     ns:Print("  /fw icon - diagnose the world map icon stack and spacing")
     ns:Print("  /fw map - diagnose map pins for the current map")
@@ -1064,8 +1133,10 @@ local function SlashOff()
 end
 
 local function SlashRefresh()
-    ns:StartScan()
-    ns:Print("Rebuilding the location index.")
+    local ok, state = ns:StartScan()
+    if ok and state == "started" then ns:Print("Rebuilding the location index.")
+    elseif ok and state == "queued" then ns:Print("Index refresh queued.")
+    elseif not ok and ns.blocked then ns:Print("Unavailable: " .. ns.blocked) end
 end
 
 local function SlashStitch()
@@ -1098,7 +1169,7 @@ end
 
 local function SlashClear()
     local ok, reason = ns.Waypoints:ClearLast()
-    ns:Print(ok and "Waypoint cleared." or reason)
+    ns:Print(ok and "Navigation cleared." or reason)
 end
 
 local function SlashStatus()
@@ -1106,7 +1177,6 @@ local function SlashStatus()
     local function ReportLine(text)
         text = tostring(text)
         lines[#lines + 1] = text
-        ns:Print(text)
     end
 
     if ns.browser and ns.browser.panel then
@@ -1118,9 +1188,24 @@ local function SlashStatus()
             ns.db.browserNearMe and "near me" or "by name"))
     end
 
+    ReportLine("Sidebar preference: " .. (ns.db.browserEnabled and "open" or "closed"))
+    if ns.Waypoints and ns.Waypoints.GetStatus then
+        ReportLine("Navigation: " .. ns.Waypoints:GetStatus())
+    end
+
     local scan = ns.scan
+    if ns.scanLimits then
+        ReportLine(("Scan policy: %.1f ms target / %d units per %.0f ms; restart interval %.0fs; pauses in combat."):format(ns.scanLimits.budget * 1000, ns.scanLimits.maxSteps, ns.scanLimits.interval * 1000, ns.scanLimits.restartInterval))
+    end
+    if ns.scanPending then ReportLine("A refresh is queued.") end
+    if ns.lastPinRefreshError then ReportLine("Last pin refresh failed: " .. ns.lastPinRefreshError) end
+    ReportLine("Settings schema: " .. tostring(ns.db and ns.db.schemaVersion or "not initialized"))
+    if ns.futureDBVersion then ReportLine("Newer saved schema " .. ns.futureDBVersion .. "; session-only settings.") end
+    for name, err in pairs(ns.surfaceErrors or {}) do ReportLine(name .. ": " .. err) end
+    if ns.browserConstructionError then ReportLine("Browser construction: " .. ns.browserConstructionError) end
+    if ns.browser and ns.browser.lastLayoutError then ReportLine("Browser layout: " .. ns.browser.lastLayoutError) end
     if ns.blocked then
-        ReportLine("Disabled: " .. ns.blocked)
+        ReportLine("Unavailable: " .. ns.blocked .. " (Refresh to retry.)")
     elseif not ns.ready then
         local status = "Indexing"
         if scan then
@@ -1145,8 +1230,12 @@ local function SlashStatus()
             ns.stat.unavailablePositions or 0, ns.stat.suppressedSpawns or 0,
             ns.stat.unmappedAreas or 0, ns.stat.travelSkipped or 0))
         local worldPositions = ns.TravelWorldPositionsAvailable and ns.TravelWorldPositionsAvailable()
+        ReportLine(("Service records with unverified faction: %d (kept visible)."):format(ns.stat.unknownFaction or 0))
         ReportLine("World-position travel conversion: " ..
             (worldPositions and "available" or "unavailable (zone-map entrances only)"))
+        for _, item in ipairs(ns.stat.invalidRecordSamples or {}) do
+            ReportLine(("Invalid record: %s %s (%s)"):format(tostring(item.kind), tostring(item.id), tostring(item.reason)))
+        end
         for reason, count in pairs(ns.stat.invalidSpawnReasons or {}) do
             ReportLine(("Invalid spawn reason: %s = %d"):format(reason, count))
         end
@@ -1168,6 +1257,7 @@ local function SlashStatus()
                 ns.lastScan.state or "unknown", ns.lastScan.enumerationDuration or 0,
                 ns.lastScan.duration or 0, ns.stat.npcErrors or 0, ns.stat.objectErrors or 0,
                 ns.stat.travelErrors or 0))
+            ReportLine(("Scan slices: %d; over target: %d."):format(ns.lastScan.slices or 0, ns.lastScan.overBudgetSlices or 0))
             ReportLine(("Max scan slice: %.4fs / %d records."):format(
                 ns.lastScan.maxSliceDuration or 0, ns.lastScan.maxSliceProcessed or 0))
             for index, item in ipairs(ns.lastScan.errors or {}) do
@@ -1181,6 +1271,7 @@ local function SlashStatus()
         end
     end
     ns:ShowCopyableReport("Forever Wayfinder - Status", lines)
+    ns:Print("Status report opened.")
 end
 
 local function SlashIcon()
@@ -1202,8 +1293,8 @@ local function SlashMap()
     end
     local function Safe(label, fn)
         local ok, a = pcall(fn)
-        if ok then return a end
-        ReportLine(label .. " ERROR: " .. tostring(a))
+        if ok and ns.IsReadable(a) then return a end
+        ReportLine(label .. " unavailable")
         return nil
     end
 
@@ -1236,12 +1327,13 @@ local function SlashMap()
     ReportLine(("worldMapShown=%s worldMapID=%s playerMapID=%s"):format(
         tostring(WorldMapFrame and WorldMapFrame:IsShown()), tostring(wmID), tostring(playerID)))
 
-    local target = wmID or playerID
+    local target = ns.ClassificationIsPositiveInteger(wmID) and wmID
+        or (ns.ClassificationIsPositiveInteger(playerID) and playerID)
     if target then
         local info = Safe("GetMapInfo", function() return C_Map.GetMapInfo(target) end)
         if info then
             ReportLine(("target map %s: name=%s type=%s parent=%s"):format(
-                tostring(target), tostring(info.name), tostring(info.mapType), tostring(info.parentMapID)))
+                tostring(target), tostring(ns.ReadField(info, "name")), tostring(ns.ReadField(info, "mapType")), tostring(ns.ReadField(info, "parentMapID"))))
         end
         local nodeCount = 0
         if ns.index and ns.index[target] then
@@ -1351,9 +1443,14 @@ local function SlashMap()
         #badIcons, #badIcons > 0 and (": " .. table.concat(badIcons, "; ")) or ""))
 
     if HandyNotes and HandyNotes.WorldMapDataProvider and WorldMapFrame and WorldMapFrame:IsShown() then
-        local ok, err = pcall(HandyNotes.WorldMapDataProvider.RefreshPlugin,
-            HandyNotes.WorldMapDataProvider, ns.PLUGIN)
-        ReportLine("RefreshPlugin direct: " .. (ok and "ok" or ("ERROR: " .. tostring(err))))
+        if ns.MapCompatibility:InCombat() then
+            ns.mapRefreshDeferred = true
+            ReportLine("Map refresh deferred until combat ends.")
+        else
+            local ok, err = pcall(HandyNotes.WorldMapDataProvider.RefreshPlugin,
+                HandyNotes.WorldMapDataProvider, ns.PLUGIN)
+            ReportLine("RefreshPlugin direct: " .. (ok and "ok" or ("ERROR: " .. tostring(err))))
+        end
     end
 
     ns:ShowCopyableReport("Forever Wayfinder - Map", lines)
@@ -1407,53 +1504,78 @@ SlashCmdList.FOREVERWAYFINDER = HandleSlash
 -- Startup
 --------------------------------------------------------------------------------------------
 
+function ns:EnsureSurfaces()
+    self.surfaceErrors = self.surfaceErrors or {}
+    for _, name in ipairs({ "CreateUI", "CreateMinimapButton", "SetupBrowser" }) do
+        if self[name] and not self.surfaceErrors[name] then
+            local ok, err = pcall(self[name], self)
+            if not ok then
+                self.surfaceErrors[name] = tostring(err)
+                self:Print(name .. " unavailable until reload: " .. tostring(err))
+            end
+        end
+    end
+end
+
 function ns:Init()
-    if self.initialized then return end
-    self.initialized = true
-
-    self:InitDB()
-
-    local ok, reason = self:CheckDependencies()
-    if not ok then
-        self.blocked = reason
-        self.lastScan = { state = "blocked", reason = reason }
-        self:Print("Disabled: " .. reason)
-        if self.CreateUI then self:CreateUI() end
-        return
+    if self.initialized and not self.blocked then return true end
+    if self.initializing then return false end
+    self.initializing = true
+    if not self.dbInitialized then
+        self:InitDB()
+        self.dbInitialized = true
+        if self.ResetIndex then self:ResetIndex() end
+        if self.futureDBVersion then self:Print("Newer settings schema detected; changes are session-only.") end
     end
 
-    if self.ResetIndex then
-        self:ResetIndex()
-    else
-        self.index = {}
-        self.descCache = {}
-        self.stat = { nodes = 0, mapCount = 0, npcs = 0, mailboxes = 0 }
+    local callOK, ok, reason = pcall(self.CheckDependencies, self)
+    if not callOK then reason, ok = tostring(ok), false end
+    if ok then
+        callOK, ok, reason = pcall(self.RegisterHandyNotes, self)
+        if not callOK then reason, ok = tostring(ok), false end
+    end
+    local previous = self.blocked
+    self.initialized = ok == true
+    self.blocked = not self.initialized and tostring(reason or "Dependency initialization failed.") or nil
+    if self.blocked then
         self.ready = false
+        self.lastScan = { state = "blocked", reason = self.blocked }
+        if previous ~= self.blocked then self:Print("Unavailable: " .. self.blocked .. " (Refresh to retry.)") end
+    elseif previous then
+        self.lastScan = nil
+        self:Print("Dependencies recovered.")
     end
-
-    self:RegisterHandyNotes()
-    if self.CreateUI then self:CreateUI() end
-    if self.CreateMinimapButton then self:CreateMinimapButton() end
-    if self.SetupBrowser then
-        -- The browser hooks the world map frame; a client-specific layout must not
-        -- take down the rest of the addon.
-        local ok, err = pcall(self.SetupBrowser, self)
-        if not ok then self:Print("World map browser unavailable: " .. tostring(err)) end
+    self.initializing = false
+    self:EnsureSurfaces()
+    if self.UpdateUIStatus and self.uiFrame and not self.surfaceErrors.CreateUI then
+        local statusOK, statusError = pcall(self.UpdateUIStatus, self)
+        if not statusOK then self.surfaceErrors.UpdateUIStatus = tostring(statusError) end
     end
+    return self.initialized
 end
 
 local startup = CreateFrame("Frame")
 startup:RegisterEvent("ADDON_LOADED")
 startup:RegisterEvent("PLAYER_LOGIN")
+startup:RegisterEvent("PLAYER_REGEN_ENABLED")
 startup:SetScript("OnEvent", function(self, event, arg1)
-    if event == "ADDON_LOADED" and arg1 == ADDON then
-        self:UnregisterEvent("ADDON_LOADED")
-        ns:Init()
+    if event == "ADDON_LOADED" then
+        if arg1 == ADDON then
+            ns:Init()
+            if type(IsLoggedIn) == "function" and IsLoggedIn() then
+                ns.loggedIn = true
+                ns:StartScan()
+            end
+        elseif ns.dbInitialized and ns.blocked and (arg1 == "QuestieDB" or arg1 == "HandyNotes") then
+            if ns:Init() and ns.loggedIn then ns:StartScan() end
+        end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if ns.scanPending and not ns.scan then ns:StartScan() end
+        ns:FlushMapRefresh()
     elseif event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
-        if not ns.initialized then ns:Init() end
-        if not ns.blocked then
-            ns:StartScan()
-        end
+        ns.loggedIn = true
+        ns:StartScan()
     end
+    if ns.initialized then self:UnregisterEvent("ADDON_LOADED") end
 end)

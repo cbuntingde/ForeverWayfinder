@@ -113,7 +113,8 @@ local function VendorStockIcon(subName)
 end
 
 local function FlagBits()
-    local enum = _G.LibQuestieDB and _G.LibQuestieDB.Enum and _G.LibQuestieDB.Enum.npcFlags or {}
+    local lib = ns.questieDB
+    local enum = lib and lib.Enum and lib.Enum.npcFlags or {}
     if type(enum) ~= "table" then enum = {} end
     local function ReadFlag(key, fallback)
         local value = enum[key]
@@ -139,16 +140,22 @@ local function FlagBits()
     }
 end
 
-function ns:FactionAllowed(friendlyToFaction)
-    if not self.db.factionFilter or not self.myFaction then
-        return true
+-- Composed NPC faction labels have priority. For missing labels and mailbox
+-- objects, the published FactionTemplate EnemyGroup mask can identify hostile
+-- player groups. Unknown data remains visible and is explicitly counted.
+function ns:FactionAllowed(friendlyToFaction, factionID)
+    local filter = self.db.factionFilter
+    if self.scan then filter = self.scan.factionFilter end
+    if not filter or not self.myFaction then return true end
+    if friendlyToFaction == "A" then return self.myFaction == "Alliance" end
+    if friendlyToFaction == "H" then return self.myFaction == "Horde" end
+    if friendlyToFaction == "AH" or factionID == 0 then return true end
+    local mask = self.factionTemplates and self.factionTemplates[factionID]
+    if ns.ClassificationIsNonNegativeInteger(mask) then
+        -- EnemyGroup flags: all players=1, Alliance=2, Horde=4.
+        return ns.band(mask, self.myFaction == "Alliance" and 3 or 5) == 0
     end
-    if friendlyToFaction == "A" then
-        return self.myFaction ~= "Horde"
-    end
-    if friendlyToFaction == "H" then
-        return self.myFaction ~= "Alliance"
-    end
+    self.stat.unknownFaction = (self.stat.unknownFaction or 0) + 1
     return true
 end
 
@@ -165,8 +172,8 @@ function ns:ResetIndex()
         nodes = 0, mapCount = 0, npcs = 0, mailboxes = 0,
         invalidRecords = 0, invalidSpawns = 0, unavailablePositions = 0,
         suppressedSpawns = 0, unmappedAreas = 0, npcErrors = 0, objectErrors = 0,
-        travelErrors = 0, travelSkipped = 0, travelAdded = 0,
-        invalidSpawnReasons = {}, invalidSpawnSamples = {},
+        travelErrors = 0, travelSkipped = 0, travelAdded = 0, unknownFaction = 0,
+        invalidSpawnReasons = {}, invalidSpawnSamples = {}, invalidRecordSamples = {},
         unavailablePositionSamples = {}, unmappedAreaSamples = {},
     }
     self.ready = false
@@ -179,11 +186,8 @@ function ns:RecordScanError(kind, id, message)
     if #scan.errors < 5 then
         scan.errors[#scan.errors + 1] = { kind = kind, id = id, message = tostring(message) }
     end
-    if kind == "npc" then
-        self.stat.npcErrors = (self.stat.npcErrors or 0) + 1
-    else
-        self.stat.objectErrors = (self.stat.objectErrors or 0) + 1
-    end
+    local key = kind == "npc" and "npcErrors" or kind == "travel" and "travelErrors" or "objectErrors"
+    self.stat[key] = (self.stat[key] or 0) + 1
 end
 
 function ns:RecordInvalidSpawn(reason, entry, zoneID, spawn, mapID)
@@ -195,8 +199,8 @@ function ns:RecordInvalidSpawn(reason, entry, zoneID, spawn, mapID)
     if #stat.invalidSpawnSamples < 20 then
         stat.invalidSpawnSamples[#stat.invalidSpawnSamples + 1] = {
             reason = reason,
-            name = entry and entry.name or "Unknown",
-            id = entry and entry.id or "unknown",
+            name = type(entry) == "table" and entry.name or "Unknown",
+            id = type(entry) == "table" and entry.id or "unknown",
             zoneID = zoneID or "unknown",
             mapID = mapID or "unknown",
             x = type(spawn) == "table" and tostring(spawn[1]) or "n/a",
@@ -211,8 +215,8 @@ function ns:RecordUnavailablePosition(entry, zoneID, spawn, mapID)
     stat.unavailablePositionSamples = stat.unavailablePositionSamples or {}
     if #stat.unavailablePositionSamples < 20 then
         stat.unavailablePositionSamples[#stat.unavailablePositionSamples + 1] = {
-            name = entry and entry.name or "Unknown",
-            id = entry and entry.id or "unknown",
+            name = type(entry) == "table" and entry.name or "Unknown",
+            id = type(entry) == "table" and entry.id or "unknown",
             zoneID = tostring(zoneID),
             mapID = mapID or "unknown",
         }
@@ -233,8 +237,8 @@ function ns:RecordUnmappedArea(entry, areaID, list)
     stat.unmappedAreaSamples = stat.unmappedAreaSamples or {}
     if #stat.unmappedAreaSamples < 20 then
         stat.unmappedAreaSamples[#stat.unmappedAreaSamples + 1] = {
-            name = entry and entry.name or "Unknown",
-            id = entry and entry.id or "unknown",
+            name = type(entry) == "table" and entry.name or "Unknown",
+            id = type(entry) == "table" and entry.id or "unknown",
             areaID = tostring(areaID),
             spawnCount = type(list) == "table" and #list or 0,
         }
@@ -301,13 +305,26 @@ function ns:AddSpawn(mapID, x, y, cats, entry)
     return true
 end
 
+function ns:RecordInvalidRecord(kind, id, reason)
+    local stat = self.stat
+    stat.invalidRecords = (stat.invalidRecords or 0) + 1
+    stat.invalidRecordSamples = stat.invalidRecordSamples or {}
+    if #stat.invalidRecordSamples < 20 then
+        stat.invalidRecordSamples[#stat.invalidRecordSamples + 1] = { kind = kind, id = id, reason = reason }
+    end
+end
+
 function ns:IndexNpc(id, bits)
     if not ns.ClassificationIsPositiveInteger(id) then
-        self.stat.invalidRecords = (self.stat.invalidRecords or 0) + 1
+        self:RecordInvalidRecord("npc", id, "invalid-id")
         return
     end
-    local values = NpcDB.GetAll(id, { "name", "subName", "friendlyToFaction", "npcFlags" })
-    if type(values) ~= "table" then return end
+    local npcDB = self.npcDB
+    local values = npcDB.GetAll(id, { "name", "subName", "friendlyToFaction", "npcFlags" })
+    if type(values) ~= "table" then
+        self:RecordInvalidRecord("npc", id, "missing-fields")
+        return
+    end
 
     local name = values[1]
     local subName = values[2]
@@ -315,21 +332,29 @@ function ns:IndexNpc(id, bits)
     local flags = values[4]
     if flags == nil then flags = 0 end
     if not ns.ClassificationIsFiniteNumber(flags) or flags < 0 or flags % 1 ~= 0 then
-        self.stat.invalidRecords = (self.stat.invalidRecords or 0) + 1
+        self:RecordInvalidRecord("npc", id, "invalid-flags")
         return
     end
-    if type(name) ~= "string" or name == "" then return end
-    if not self:FactionAllowed(friendly) then return end
+    if type(name) ~= "string" or name == "" then
+        self:RecordInvalidRecord("npc", id, "missing-name")
+        return
+    end
 
     local classificationName = subName
-    if ns.band(flags, bits.TRAINER) ~= 0 then
-        classificationName = NpcDB.GetRaw(id, "subName") or subName
+    -- Prefer corrected English data. Raw is a localization fallback only.
+    if self.nonEnglish and type(subName) == "string" and subName ~= "" then
+        classificationName = npcDB.GetRaw(id, "subName") or subName
     end
 
     local cats = ns.ClassificationCategoriesForNpc(flags, classificationName, bits, ns.band)
     if next(cats) == nil then return end
+    local factionID
+    if friendly ~= "A" and friendly ~= "H" and friendly ~= "AH" then
+        factionID = npcDB.Get(id, "factionID")
+    end
+    if not self:FactionAllowed(friendly, factionID) then return end
 
-    local spawns = NpcDB.Get(id, "spawns")
+    local spawns = npcDB.Get(id, "spawns")
     if type(spawns) ~= "table" then return end
 
     self.stat.npcs = self.stat.npcs + 1
@@ -338,7 +363,7 @@ function ns:IndexNpc(id, bits)
         searchName = Lower(name), searchSub = Lower(subName),
     }
     if cats.vendor then
-        entry.vendorIcon = VendorStockIcon(subName)
+        entry.vendorIcon = VendorStockIcon(classificationName)
     end
 
     for zoneID, list in pairs(spawns) do
@@ -371,19 +396,23 @@ end
 
 function ns:IndexObject(id)
     if not ns.ClassificationIsPositiveInteger(id) then
-        self.stat.invalidRecords = (self.stat.invalidRecords or 0) + 1
+        self:RecordInvalidRecord("object", id, "invalid-id")
         return
     end
-    local rawName = ObjectDB.GetRaw(id, "name")
-    local lower = Lower(rawName)
+    local objectDB = self.objectDB
+    local name = objectDB.Get(id, "name")
+    local lower = Lower(name)
+    if self.nonEnglish and not (Find(lower, "mailbox") or Find(lower, "mail box")) then
+        lower = Lower(objectDB.GetRaw(id, "name"))
+    end
     if not (Find(lower, "mailbox") or Find(lower, "mail box")) then return end
+    if not self:FactionAllowed(nil, objectDB.Get(id, "factionID")) then return end
 
-    local spawns = ObjectDB.Get(id, "spawns")
+    local spawns = objectDB.Get(id, "spawns")
     if type(spawns) ~= "table" then return end
 
-    local name = ObjectDB.Get(id, "name") or rawName
     if type(name) ~= "string" or name == "" then
-        self.stat.invalidRecords = (self.stat.invalidRecords or 0) + 1
+        self:RecordInvalidRecord("object", id, "missing-name")
         return
     end
     self.stat.mailboxes = self.stat.mailboxes + 1
@@ -423,156 +452,205 @@ end
 -- Scan driver
 --------------------------------------------------------------------------------------------
 
-local SCAN_BUDGET = 0.008
-local SCAN_MAX_STEPS = 400
+-- Project performance limits, not Blizzard API quotas. QuestieDB reads local
+-- data. The only atomic work is a provider ID enumeration or one record.
+local SCAN_BUDGET = 0.002
+local SCAN_MAX_STEPS = 200
+local SCAN_INTERVAL = 0.05
+local SCAN_RESTART_INTERVAL = 5
+local STATUS_INTERVAL = 0.25
+ns.scanLimits = { budget = SCAN_BUDGET, maxSteps = SCAN_MAX_STEPS,
+    interval = SCAN_INTERVAL, restartInterval = SCAN_RESTART_INTERVAL }
+
+local function Clock()
+    if type(GetTimePreciseSec) == "function" then return GetTimePreciseSec() end
+    if type(debugprofilestop) == "function" then return debugprofilestop() / 1000 end
+    return GetTime()
+end
+
+local function InCombat()
+    return type(InCombatLockdown) == "function" and InCombatLockdown()
+end
+
+function ns:StopScanTicker()
+    if self.scanTicker then self.scanTicker:Cancel(); self.scanTicker = nil end
+end
+
+function ns:FailScan(reason)
+    self:StopScanTicker()
+    self.scan = nil
+    self.ready = false
+    self.lastScan = { state = "failed", reason = tostring(reason) }
+    self:Print("Indexing failed: " .. tostring(reason))
+    self:Refresh()
+end
 
 function ns:ScanStep()
     local scan = self.scan
-    if not scan or scan.generation ~= self.scanGeneration then return end
-
-    local sliceStarted = GetTime()
+    if not scan or scan.generation ~= self.scanGeneration or InCombat() then return end
+    local sliceStarted = Clock()
     local deadline = sliceStarted + SCAN_BUDGET
     local processed = 0
 
-    if scan.phase == "npcs" then
-        local ids, pos, total = scan.npcIds, scan.npcPos, #scan.npcIds
-        while pos <= total and processed < SCAN_MAX_STEPS and GetTime() < deadline do
-            local id = ids[pos]
-            local ok, err = pcall(self.IndexNpc, self, id, scan.bits)
-            if not ok then self:RecordScanError("npc", id, err) end
-            pos = pos + 1
-            processed = processed + 1
+    -- ID lists are read-only provider results; each indivisible enumeration
+    -- gets its own callback so it never shares a frame with record decoding.
+    if scan.phase == "enumerating-npcs" or scan.phase == "enumerating-objects" then
+        local npc = scan.phase == "enumerating-npcs"
+        local provider = npc and self.npcDB or self.objectDB
+        local ok, ids = pcall(provider.GetAllIds)
+        if not ok or type(ids) ~= "table" then
+            self:FailScan("QuestieDB " .. (npc and "NPC" or "object") .. " ID enumeration failed.")
+            return
         end
-        scan.npcPos = pos
-        if pos > total then
-            scan.phase = "objects"
+        scan.enumerationDuration = scan.enumerationDuration + math.max(0, Clock() - sliceStarted)
+        if npc then
+            scan.npcIds = ids
+            scan.phase = "enumerating-objects"
+        else
+            scan.objIds = ids
+            scan.phase = "npcs"
         end
-    end
-
-    if scan.phase == "objects" then
-        local ids, pos, total = scan.objIds, scan.objPos, #scan.objIds
-        while pos <= total and processed < SCAN_MAX_STEPS and GetTime() < deadline do
-            local id = ids[pos]
-            local ok, err = pcall(self.IndexObject, self, id)
-            if not ok then self:RecordScanError("object", id, err) end
-            pos = pos + 1
-            processed = processed + 1
-        end
-        scan.objPos = pos
-        if pos > total then
-            scan.phase = "travel"
-        end
-    end
-
-    if scan.phase == "travel" then
-        if not scan.travelDone then
-            local ok, err = pcall(self.IndexTravel, self)
-            if not ok then
-                scan.errors = scan.errors or {}
-                if #scan.errors < 5 then
-                    scan.errors[#scan.errors + 1] = {
-                        kind = "travel", id = "travel", message = tostring(err),
-                    }
+    else
+        -- Progress at least one unit even if the timer is unusually coarse.
+        while processed < SCAN_MAX_STEPS and (processed == 0 or Clock() < deadline) do
+            if scan.phase == "npcs" then
+                local id = scan.npcIds[scan.npcPos]
+                if scan.npcPos > #scan.npcIds then
+                    scan.phase = "objects"
+                else
+                    local ok, err = pcall(self.IndexNpc, self, id, scan.bits)
+                    if not ok then self:RecordScanError("npc", id, err) end
+                    scan.npcPos = scan.npcPos + 1
+                    processed = processed + 1
                 end
-                self.stat.travelErrors = (self.stat.travelErrors or 0) + 1
+            elseif scan.phase == "objects" then
+                local id = scan.objIds[scan.objPos]
+                if scan.objPos > #scan.objIds then
+                    scan.phase = "travel"
+                else
+                    local ok, err = pcall(self.IndexObject, self, id)
+                    if not ok then self:RecordScanError("object", id, err) end
+                    scan.objPos = scan.objPos + 1
+                    processed = processed + 1
+                end
+            elseif scan.phase == "travel" then
+                if not scan.travelJob then
+                    scan.travelJob = coroutine.create(function()
+                        self:IndexTravel(coroutine.yield)
+                    end)
+                end
+                local ok, err = coroutine.resume(scan.travelJob)
+                processed = processed + 1
+                if not ok then self:RecordScanError("travel", "travel", err) end
+                if not ok or coroutine.status(scan.travelJob) == "dead" then scan.phase = "done" end
+            else
+                break
             end
-            scan.travelDone = true
-            processed = processed + 1
         end
-        scan.phase = "done"
     end
 
-    local sliceDuration = GetTime() - sliceStarted
-    if sliceDuration > (scan.maxSliceDuration or 0) then scan.maxSliceDuration = sliceDuration end
-    if processed > (scan.maxSliceProcessed or 0) then scan.maxSliceProcessed = processed end
+    local sliceDuration = math.max(0, Clock() - sliceStarted)
+    scan.maxSliceDuration = math.max(scan.maxSliceDuration or 0, sliceDuration)
+    scan.maxSliceProcessed = math.max(scan.maxSliceProcessed or 0, processed)
+    if sliceDuration > SCAN_BUDGET then scan.overBudgetSlices = scan.overBudgetSlices + 1 end
+    scan.slices = scan.slices + 1
 
     if scan.phase == "done" then
-        if self.scanTicker then
-            self.scanTicker:Cancel()
-            self.scanTicker = nil
-        end
-
+        self:StopScanTicker()
         local count = 0
         for _ in pairs(self.index) do count = count + 1 end
         self.stat.mapCount = count
         self.scan = nil
         self.ready = true
+        self.indexedFactionFilter = scan.factionFilter
         self.cancelledScan = nil
         self.lastScan = {
-            state = "complete", duration = GetTime() - scan.startedAt,
+            state = "complete", duration = math.max(0, GetTime() - scan.startedAt),
             enumerationDuration = scan.enumerationDuration,
             maxSliceDuration = scan.maxSliceDuration or 0,
             maxSliceProcessed = scan.maxSliceProcessed or 0,
+            overBudgetSlices = scan.overBudgetSlices, slices = scan.slices,
             errors = scan.errors or {},
         }
         self:Refresh()
-        if self.RefreshSearchResults then self:RefreshSearchResults() end
         self:Print(("%d pins across %d maps (%.1fs; %d record errors, %d invalid spawns, %d travel places skipped)."):format(
             self.stat.nodes, self.stat.mapCount, self.lastScan.duration,
-            (self.stat.npcErrors or 0) + (self.stat.objectErrors or 0) + (self.stat.travelErrors or 0),
-            self.stat.invalidSpawns or 0, self.stat.travelSkipped or 0))
-    else
-        if self.UpdateUIStatus then self:UpdateUIStatus() end
+            self.stat.npcErrors + self.stat.objectErrors + self.stat.travelErrors,
+            self.stat.invalidSpawns, self.stat.travelSkipped))
+    elseif self.UpdateUIStatus and (not scan.lastStatus or GetTime() - scan.lastStatus >= STATUS_INTERVAL) then
+        scan.lastStatus = GetTime()
+        if self.RefreshSurface then self:RefreshSurface("UpdateUIStatus", self.UpdateUIStatus, self)
+        else pcall(self.UpdateUIStatus, self) end
     end
 end
 
 function ns:StartScan()
-    if self.blocked then return false end
-    if not self.initialized then self:Init() end
-    if self.blocked then return false end
+    if not self.initialized or self.blocked then
+        if not self:Init() then return false, "blocked" end
+    end
 
+    -- A combat request must not inspect faction again: retain the last known
+    -- identity and read it fresh when the queued scan starts out of combat.
+    local faction = self.myFaction
+    if not InCombat() then
+        local ok, value = pcall(UnitFactionGroup, "player")
+        if ok and ns.ReadableType(value, "string") and (value == "Alliance" or value == "Horde") then
+            faction = value
+        end
+    end
+    local filter = self.db.factionFilter == true
+    if self.scan and self.scan.factionFilter == filter and self.myFaction == faction then
+        return true, "already-indexing"
+    end
+    if self.scan then
+        self.cancelledScan = { state = "cancelled", duration = GetTime() - self.scan.startedAt }
+        self:StopScanTicker()
+        self.scan = nil
+        self.scanGeneration = (self.scanGeneration or 0) + 1
+        self.ready = false
+    end
+
+    -- Keep one pending request, always reading the latest settings when it runs.
+    local now = GetTime()
+    if self.ready and (self.indexedFactionFilter ~= filter or self.myFaction ~= faction) then
+        self.ready = false
+    end
+    local wait = self.lastScanStarted and SCAN_RESTART_INTERVAL - (now - self.lastScanStarted) or 0
+    if InCombat() or wait > 0 then
+        self.scanPending = true
+        if not self.ready then
+            self.lastScan = { state = "queued", reason = InCombat() and "Waiting until combat ends." or "Scan cooldown." }
+        end
+        if not InCombat() and not self.scanRequestTimer then
+            self.scanRequestTimer = true
+            C_Timer.After(wait, function()
+                self.scanRequestTimer = nil
+                if self.scanPending then self:StartScan() end
+            end)
+        end
+        self:Refresh()
+        return true, "queued"
+    end
+
+    self.scanPending = false
+    self.lastScanStarted = now
     self.scanGeneration = (self.scanGeneration or 0) + 1
     local generation = self.scanGeneration
-    if self.scanTicker then self.scanTicker:Cancel(); self.scanTicker = nil end
-    if self.scan then
-        -- Keep the interrupted run separate: lastScan is overwritten below by
-        -- the new run's state, which previously made this diagnostic dead.
-        self.cancelledScan = { state = "cancelled", duration = GetTime() - self.scan.startedAt }
-    end
-    -- Do not leave a stale scan object behind if the new ID enumeration fails.
-    self.scan = nil
-
     self:ResetIndex()
-    self.myFaction = UnitFactionGroup("player")
-    if self.myFaction ~= "Alliance" and self.myFaction ~= "Horde" then self.myFaction = nil end
-
-    local enumerationStarted = GetTime()
-    self.lastScan = { state = "enumerating", startedAt = enumerationStarted }
-    local npcOk, npcIds = pcall(NpcDB.GetAllIds)
-    if not npcOk or type(npcIds) ~= "table" then
-        self.lastScan = { state = "failed", reason = "QuestieDB NPC ID enumeration failed." }
-        self:Print("Indexing failed: QuestieDB NPC ID enumeration failed.")
-        if self.UpdateUIStatus then self:UpdateUIStatus() end
-        return false
-    end
-
-    -- Only mailboxes are taken from the object table, and reading every object
-    -- QuestieDB holds costs scan slices, so the table is only walked when the
-    -- mailbox category is on.
-    local objIds = {}
-    local wantMailboxes = not (self.db and self.db.categories and self.db.categories.mailbox == false)
-    if wantMailboxes then
-        local objOk, ids = pcall(ObjectDB.GetAllIds)
-        if not objOk or type(ids) ~= "table" then
-            self.lastScan = { state = "failed", reason = "QuestieDB object ID enumeration failed." }
-            self:Print("Indexing failed: QuestieDB object ID enumeration failed.")
-            if self.UpdateUIStatus then self:UpdateUIStatus() end
-            return false
-        end
-        objIds = ids
-    end
-
+    self.myFaction = faction
+    local locale = type(GetLocale) == "function" and GetLocale() or "enUS"
+    self.nonEnglish = locale ~= "enUS" and locale ~= "enGB"
     self.scan = {
-        generation = generation, npcIds = npcIds, objIds = objIds,
-        npcPos = 1, objPos = 1,
-        phase = #npcIds > 0 and "npcs" or (#objIds > 0 and "objects" or "travel"),
-        bits = FlagBits(), startedAt = GetTime(),
-        enumerationDuration = GetTime() - enumerationStarted, errors = {},
+        generation = generation, npcIds = {}, objIds = {}, npcPos = 1, objPos = 1,
+        phase = "enumerating-npcs", factionFilter = filter, bits = FlagBits(),
+        startedAt = now, enumerationDuration = 0, errors = {}, overBudgetSlices = 0, slices = 0,
     }
-    self.lastScan = { state = "indexing", enumerationDuration = self.scan.enumerationDuration }
+    self.lastScan = { state = "indexing" }
     self:Refresh()
-    self.scanTicker = C_Timer.NewTicker(0.05, function()
-        if generation == self.scanGeneration then self:ScanStep() end
+    self.scanTicker = C_Timer.NewTicker(SCAN_INTERVAL, function()
+        if generation ~= self.scanGeneration or not self.scan then return end
+        local ok, err = pcall(self.ScanStep, self)
+        if not ok then self:FailScan(err) end
     end)
-    return true
+    return true, "started"
 end

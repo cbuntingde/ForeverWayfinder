@@ -11,7 +11,7 @@ local PROFESSION_WORDS = {
     "engineering", "engineer", "herbalism", "herbalist", "leatherworking", "leatherworker",
     "mining", "miner", "skinning", "skinner", "tailoring", "tailor", "cooking", "cook",
     "fishing", "fisherman", "fisher", "first aid", "riding", "jewelcrafting", "jeweler",
-    "inscription", "scribe", "archaeology", "archaeologist",
+    "inscription", "scribe", "archaeology", "archaeologist", "engraving", "phaseweave", "camping",
     "smith", "leather", "armorer", "butcher", "physician", "surgeon", "medic", "pilot",
 }
 -- Hunter pet families. Titles like "Bear Trainer" name a pet trainer, but a plain substring
@@ -36,13 +36,39 @@ local function IsPetFamilyTrainer(sub)
     end
     return false
 end
+-- Do not compare, format, index or calculate with opaque client values.
+-- Both predicates are capability-detected; no attempt is made to unwrap a secret.
+function ns.IsReadable(value)
+    if type(issecretvalue) == "function" then
+        local ok, secret = pcall(issecretvalue, value)
+        if not ok or secret ~= false then return false end
+    end
+    if type(canaccessvalue) == "function" then
+        local ok, allowed = pcall(canaccessvalue, value)
+        if not ok or allowed ~= true then return false end
+    end
+    return true
+end
+
+function ns.ReadableType(value, expected)
+    return ns.IsReadable(value) and type(value) == expected
+end
+
+function ns.ReadField(object, key)
+    if not ns.IsReadable(object) then return nil end
+    local kind = type(object)
+    if kind ~= "table" and kind ~= "userdata" then return nil end
+    local ok, value = pcall(function() return object[key] end)
+    if ok and ns.IsReadable(value) then return value end
+end
+
 function ns.ClassificationNormalizeText(value)
-    if type(value) ~= "string" then return "" end
+    if not ns.ReadableType(value, "string") then return "" end
     local text = value:lower():gsub("[%c]", " "):gsub("%s+", " ")
     return text:gsub("^%s+", ""):gsub("%s+$", "")
 end
 function ns.ClassificationIsFiniteNumber(value)
-    return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+    return ns.ReadableType(value, "number") and value == value and value ~= math.huge and value ~= -math.huge
 end
 function ns.ClassificationIsPositiveInteger(value)
     return ns.ClassificationIsFiniteNumber(value) and value > 0 and value % 1 == 0
@@ -61,10 +87,10 @@ function ns.ClassificationTrainerCategory(subName)
     if IsPetFamilyTrainer(sub) then return "pet" end
     if Contains(sub, "weapon master") then return "weapon" end
     for i = 1, #CLASS_TRAINER_WORDS do
-        if Contains(sub, CLASS_TRAINER_WORDS[i]) then return "classTrainer" end
+        if ContainsWord(sub, CLASS_TRAINER_WORDS[i]) then return "classTrainer" end
     end
     for i = 1, #PROFESSION_WORDS do
-        if Contains(sub, PROFESSION_WORDS[i]) then return "profession" end
+        if ContainsWord(sub, PROFESSION_WORDS[i]) then return "profession" end
     end
     return "otherTrainer"
 end
